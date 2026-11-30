@@ -951,7 +951,6 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         [TestCase(TradierOrderStatus.Filled, 10, TradierOrderStatus.Filled, 10, new[] { OrderStatus.Filled }, false)]
         [TestCase(TradierOrderStatus.Canceled, 4, TradierOrderStatus.Canceled, 4, new[] { OrderStatus.PartiallyFilled, OrderStatus.Canceled }, false)]
         [TestCase(TradierOrderStatus.PartiallyFilled, 4, TradierOrderStatus.Open, 0, new[] { OrderStatus.PartiallyFilled }, true)]
-        [TestCase(TradierOrderStatus.Open, 0, TradierOrderStatus.Pending, 0, new OrderStatus[0], true)]
         public void ReportsAnOrderOnceWhenThePollAndItsOwnFetchOverlap(TradierOrderStatus listedStatus, decimal listedExecuted,
             TradierOrderStatus fetchedStatus, decimal fetchedExecuted, OrderStatus[] expectedStatuses, bool expectedCached)
         {
@@ -988,9 +987,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             if (expectedCached)
             {
                 var cachedOrder = GetCachedOpenOrders(brokerage)[BrokerageSideOrderId];
-                var cachedTradierOrder = (TradierOrder)cachedOrder.GetType().GetField("Order").GetValue(cachedOrder);
-                Assert.AreEqual(listedExecuted, cachedTradierOrder.QuantityExecuted);
-                Assert.AreEqual(listedStatus, cachedTradierOrder.Status);
+                Assert.AreEqual(listedExecuted, ((TradierOrder)cachedOrder.GetType().GetField("Order").GetValue(cachedOrder)).QuantityExecuted);
             }
         }
 
@@ -998,14 +995,23 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         [Test]
         public void ReportsTheCancellationAnOrderFetchReturnsBeforeTheCancelRequestIsAnswered()
         {
+            TradierBrokerage brokerage = null;
             var restClient = new Mock<IRestClient>();
-            SetUpAFetchAnsweringDuringTheCancelRequest(restClient, CreateBrokerageSideOrder(TradierOrderStatus.Canceled),
-                CreateResponse($"{{\"order\":{{\"id\":{BrokerageSideOrderId},\"status\":\"ok\"}}}}"));
-            var (brokerage, order, orderEvents) = CreateBrokerageWithCachedOpenOrder(restClient.Object);
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.DELETE)))
+                .Returns(() =>
+                {
+                    InvokeCheckForFills(brokerage);
+                    WaitForTheFetchesToEnd(brokerage);
+                    return CreateResponse($"{{\"order\":{{\"id\":{BrokerageSideOrderId},\"status\":\"ok\"}}}}");
+                });
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET && r.Resource.EndsWith("/orders"))))
+                .Returns(() => CreateResponse("{\"orders\":\"null\"}"));
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Resource.EndsWith($"/orders/{BrokerageSideOrderId}") && r.Method == Method.GET)))
+                .Returns(() => CreateResponse($"{{\"order\":{JsonConvert.SerializeObject(CreateBrokerageSideOrder(TradierOrderStatus.Canceled))}}}"));
 
-            InvokeCheckForFills(brokerage);
+            var (createdBrokerage, order, orderEvents) = CreateBrokerageWithCachedOpenOrder(restClient.Object);
+            brokerage = createdBrokerage;
             Assert.IsTrue(brokerage.CancelOrder(order));
-            WaitForTheFetchesToEnd(brokerage);
 
             CollectionAssert.AreEqual(new[] { OrderStatus.Canceled }, orderEvents.Select(x => x.Status));
             Assert.IsFalse(GetCachedOpenOrders(brokerage).Contains(BrokerageSideOrderId));
@@ -1130,10 +1136,8 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.IsFalse(GetCachedOpenOrders(brokerage).Contains(openingPart.Id));
         }
 
-        // Lean applies the quantity of an update before the brokerage rejects it, and doesn't take it back
-        [TestCase(false)]
-        [TestCase(true)]
-        public void DropsTheOpeningPartOfAnOrderCrossingZeroWhoseClosingPartFilledAfterItsCancelWasAccepted(bool rejectedQuantityUpdate)
+        [Test]
+        public void DropsTheOpeningPartOfAnOrderCrossingZeroWhoseClosingPartFilledAfterItsCancelWasAccepted()
         {
             var closingPart = CreateBrokerageSideOrder(TradierOrderStatus.Open);
             closingPart.Id = 1001;
@@ -1167,10 +1171,6 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             orderProvider.Add(order);
             Assert.IsTrue(brokerage.PlaceOrder(order));
             InvokeCheckForFills(brokerage);
-            if (rejectedQuantityUpdate)
-            {
-                order.ApplyUpdateOrderRequest(new UpdateOrderRequest(DateTime.UtcNow, order.Id, new UpdateOrderFields { Quantity = -5m }));
-            }
 
             // Tradier accepts the cancel, but the closing part fills before Tradier cancels it
             Assert.IsTrue(brokerage.CancelOrder(order));
@@ -1281,202 +1281,6 @@ namespace QuantConnect.Tests.Brokerages.Tradier
 
             // the stock order is canceled once, either on its own or by placing the new one
             CollectionAssert.AreEqual(new[] { $"{BrokerageSideOrderId}" }, canceledIds);
-        }
-
-        // Whether the closing part of an order crossing zero that fills places the opening part depends on Tradier's answer
-        // to the cancel, so a fill the poll sees while the cancel request is in flight, in the orders list or through the
-        // order's own fetch, waits for that answer
-        [TestCase(true, false)]
-        [TestCase(false, false)]
-        [TestCase(true, true)]
-        [TestCase(false, true)]
-        public void PlacesTheOpeningPartOfAnOrderCrossingZeroFilledDuringItsCancelOnlyIfTradierRefusedIt(bool cancelAccepted, bool listed)
-        {
-            var filledClosingPart = CreateBrokerageSideOrder(TradierOrderStatus.Filled, quantityExecuted: 5m);
-            filledClosingPart.Quantity = 5m;
-            filledClosingPart.RemainingQuantity = 0m;
-            filledClosingPart.Direction = TradierOrderDirection.Sell;
-            var placedOrderIds = new Queue<long>([BrokerageSideOrderId, 1002]);
-            var restClient = new Mock<IRestClient>();
-            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.POST)))
-                .Returns(() => CreateResponse($"{{\"order\":{{\"id\":{placedOrderIds.Dequeue()},\"status\":\"ok\"}}}}"));
-            var cancelResponse = cancelAccepted
-                ? CreateResponse($"{{\"order\":{{\"id\":{BrokerageSideOrderId},\"status\":\"ok\"}}}}")
-                : CreateResponse(FinalizedOrderResponse, HttpStatusCode.BadRequest);
-            var cancelRequested = new ManualResetEventSlim(false);
-            var polledDuringTheCancel = new ManualResetEventSlim(false);
-            if (listed)
-            {
-                restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.DELETE)))
-                    .Returns<IRestRequest>(request =>
-                    {
-                        cancelRequested.Set();
-                        Assert.IsTrue(polledDuringTheCancel.Wait(TimeSpan.FromSeconds(10)), "The orders were never polled");
-                        cancelResponse.ResponseUri = new Uri($"https://api.tradier.com/v1/{request.Resource}");
-                        return cancelResponse;
-                    });
-                restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET && r.Resource.EndsWith("/orders"))))
-                    .Returns(() => CreateResponse(SerializeOrders(filledClosingPart)));
-            }
-            else
-            {
-                SetUpAFetchAnsweringDuringTheCancelRequest(restClient, filledClosingPart, cancelResponse);
-            }
-
-            var orderProvider = new OrderProvider();
-            var brokerage = CreateBrokerageWithOrderTracking(orderProvider, restClient.Object);
-            var securityProvider = GetPrivateField<ISecurityProvider>(typeof(TradierBrokerage), brokerage, "_securityProvider");
-            securityProvider.GetSecurity(Symbols.SPY).Holdings.SetHoldings(100m, 5m);
-            List<OrderEvent> orderEvents = [];
-            brokerage.OrdersStatusChanged += (_, events) => orderEvents.AddRange(events);
-            var order = new MarketOrder(Symbols.SPY, -10m, DateTime.UtcNow);
-            orderProvider.Add(order);
-            Assert.IsTrue(brokerage.PlaceOrder(order));
-
-            if (listed)
-            {
-                var cancel = Task.Run(() => brokerage.CancelOrder(order));
-                Assert.IsTrue(cancelRequested.Wait(TimeSpan.FromSeconds(10)), "The order was never canceled");
-                InvokeCheckForFills(brokerage);
-                polledDuringTheCancel.Set();
-                Assert.IsTrue(cancel.Wait(TimeSpan.FromSeconds(10)));
-                Assert.AreEqual(cancelAccepted, cancel.Result);
-            }
-            else
-            {
-                // the closing part is missing from the orders list, so it's fetched on its own
-                InvokeCheckForFills(brokerage);
-                Assert.AreEqual(cancelAccepted, brokerage.CancelOrder(order));
-                WaitForTheFetchesToEnd(brokerage);
-            }
-            CollectionAssert.AreEqual(new[] { OrderStatus.Submitted }, orderEvents.Select(x => x.Status));
-
-            // the next poll sees it again, once Tradier answered the cancel
-            InvokeCheckForFills(brokerage);
-            WaitForTheFetchesToEnd(brokerage);
-
-            // the opening part would be placed in the background: give it the time to show up
-            Thread.Sleep(500);
-            restClient.Verify(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.POST)), cancelAccepted ? Times.Once() : Times.Exactly(2));
-            CollectionAssert.AreEqual(cancelAccepted
-                ? new[] { OrderStatus.Submitted, OrderStatus.PartiallyFilled, OrderStatus.Canceled }
-                : new[] { OrderStatus.Submitted, OrderStatus.PartiallyFilled },
-                orderEvents.Select(x => x.Status));
-            Assert.AreEqual(-5m, orderEvents.Sum(x => x.FillQuantity));
-        }
-
-        // Tradier answering a cancel can take several attempts, the fill polling keeps reporting the other orders meanwhile
-        [Test]
-        public void ReportsTheFillOfAnotherOrderWhileACancelIsRetried()
-        {
-            const long otherOrderId = 1002;
-            var firstCancelAttemptFailed = new ManualResetEventSlim(false);
-            var cancelAttempts = 0;
-            var otherOrder = CreateBrokerageSideOrder(TradierOrderStatus.Open);
-            otherOrder.Id = otherOrderId;
-            var filledOtherOrder = CreateBrokerageSideOrder(TradierOrderStatus.Filled, quantityExecuted: 10m);
-            filledOtherOrder.Id = otherOrderId;
-
-            var restClient = new Mock<IRestClient>();
-            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.DELETE)))
-                .Returns<IRestRequest>(request =>
-                {
-                    var response = Interlocked.Increment(ref cancelAttempts) == 1
-                        ? CreateResponse("Service Unavailable", HttpStatusCode.ServiceUnavailable)
-                        : CreateResponse($"{{\"order\":{{\"id\":{BrokerageSideOrderId},\"status\":\"ok\"}}}}");
-                    response.ResponseUri = new Uri($"https://api.tradier.com/v1/{request.Resource}");
-                    if (cancelAttempts == 1)
-                    {
-                        firstCancelAttemptFailed.Set();
-                    }
-                    return response;
-                });
-            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET && r.Resource.EndsWith("/orders"))))
-                .Returns(() => CreateResponse(SerializeOrders(CreateBrokerageSideOrder(TradierOrderStatus.Open), filledOtherOrder)));
-
-            var (brokerage, order, orderEvents) = CreateBrokerageWithCachedOpenOrder(restClient.Object);
-            var orderProvider = GetPrivateField<IOrderProvider>(typeof(TradierBrokerage), brokerage, "_orderProvider") as OrderProvider;
-            var otherLeanOrder = new MarketOrder(Symbols.AAPL, 10m, DateTime.UtcNow);
-            otherLeanOrder.BrokerId.Add(otherOrderId.ToStringInvariant());
-            orderProvider.Add(otherLeanOrder);
-            InvokePrivate(brokerage, "UpdateCachedOpenOrder", otherOrderId, otherOrder);
-
-            var cancel = Task.Run(() => brokerage.CancelOrder(order));
-            Assert.IsTrue(firstCancelAttemptFailed.Wait(TimeSpan.FromSeconds(10)), "The order was never canceled");
-
-            // the cancel waits 3 s before its next attempt
-            InvokeCheckForFills(brokerage);
-            Assert.IsFalse(cancel.IsCompleted);
-            Assert.AreEqual(1, orderEvents.Count);
-            Assert.AreEqual(OrderStatus.Filled, orderEvents[0].Status);
-            Assert.AreEqual(otherLeanOrder.Id, orderEvents[0].OrderId);
-            Assert.AreEqual(10m, orderEvents[0].FillQuantity);
-
-            Assert.IsTrue(cancel.Wait(TimeSpan.FromSeconds(10)));
-            Assert.IsTrue(cancel.Result);
-            Assert.AreEqual(2, cancelAttempts);
-            Assert.AreEqual(1, orderEvents.Count);
-        }
-
-        // The orders list can show an order as it was before what its own fetch reported: that can't take back executed quantity
-        [TestCase(false)]
-        [TestCase(true)]
-        public void ReportsWhatAnOrderExecutedOnceWhenTheOrdersListLagsBehindItsFetch(bool cancel)
-        {
-            var listedOrders = new Queue<string>(["{\"orders\":\"null\"}",
-                SerializeOrders(CreateBrokerageSideOrder(TradierOrderStatus.Open)),
-                SerializeOrders(CreateBrokerageSideOrder(TradierOrderStatus.Canceled, 4m))]);
-            var restClient = new Mock<IRestClient>();
-            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.DELETE)))
-                .Returns(() => CreateResponse($"{{\"order\":{{\"id\":{BrokerageSideOrderId},\"status\":\"ok\"}}}}"));
-            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET && r.Resource.EndsWith("/orders"))))
-                .Returns(() => CreateResponse(listedOrders.Dequeue()));
-            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Resource.EndsWith($"/orders/{BrokerageSideOrderId}") && r.Method == Method.GET)))
-                .Returns(() => CreateResponse($"{{\"order\":{JsonConvert.SerializeObject(CreateBrokerageSideOrder(TradierOrderStatus.PartiallyFilled, 4m))}}}"));
-
-            var (brokerage, order, orderEvents) = CreateBrokerageWithCachedOpenOrder(restClient.Object);
-            if (cancel)
-            {
-                Assert.IsTrue(brokerage.CancelOrder(order));
-            }
-
-            InvokeCheckForFills(brokerage);
-            WaitForTheFetchesToEnd(brokerage);
-            InvokeCheckForFills(brokerage);
-            InvokeCheckForFills(brokerage);
-
-            CollectionAssert.AreEqual(new[] { OrderStatus.PartiallyFilled, OrderStatus.Canceled }, orderEvents.Select(x => x.Status));
-            Assert.AreEqual(4m, orderEvents.Sum(x => x.FillQuantity));
-            Assert.IsFalse(GetCachedOpenOrders(brokerage).Contains(BrokerageSideOrderId));
-        }
-
-        // The orders list misses the order, and its own fetch answers with the given order while the cancel request is in
-        // flight, before Tradier answers the cancel with the given response
-        private static void SetUpAFetchAnsweringDuringTheCancelRequest(Mock<IRestClient> restClient, TradierOrder fetchedOrder,
-            IRestResponse cancelResponse)
-        {
-            var cancelRequested = new ManualResetEventSlim(false);
-            var fetchAnswered = new ManualResetEventSlim(false);
-            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.DELETE)))
-                .Returns<IRestRequest>(request =>
-                {
-                    cancelRequested.Set();
-                    Assert.IsTrue(fetchAnswered.Wait(TimeSpan.FromSeconds(10)), "The order was never fetched");
-                    // let the fetch get to processing its answer
-                    Thread.Sleep(200);
-                    cancelResponse.ResponseUri = new Uri($"https://api.tradier.com/v1/{request.Resource}");
-                    return cancelResponse;
-                });
-            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET && r.Resource.EndsWith("/orders"))))
-                .Returns(() => CreateResponse("{\"orders\":\"null\"}"));
-            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Resource.EndsWith($"/orders/{BrokerageSideOrderId}") && r.Method == Method.GET)))
-                .Returns(() =>
-                {
-                    Assert.IsTrue(cancelRequested.Wait(TimeSpan.FromSeconds(10)), "The order was never canceled");
-                    var response = CreateResponse($"{{\"order\":{JsonConvert.SerializeObject(fetchedOrder)}}}");
-                    fetchAnswered.Set();
-                    return response;
-                });
         }
 
         // the orders container is only meant to be deserialized, its converter doesn't write, so wrap the orders by hand

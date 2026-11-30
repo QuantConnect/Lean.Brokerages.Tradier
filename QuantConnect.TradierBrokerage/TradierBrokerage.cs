@@ -969,10 +969,6 @@ Interval	Data Available (Open)	Data Available (All)
             {
                 return new CrossZeroOrderResponse(string.Empty, false);
             }
-            if (isPlaceOrderWithLeanEvent && _cachedOpenOrdersByTradierOrderID.TryGetValue(response.Order.Id, out var closingPart))
-            {
-                closingPart.PlacesOpeningPartOnFill = true;
-            }
             return new CrossZeroOrderResponse(response.Order.Id.ToStringInvariant(), true);
         }
 
@@ -1054,46 +1050,24 @@ Interval	Data Available (Open)	Data Available (All)
             _cancelledQcOrderIDs.Add(order.Id);
 
             var cancelRequested = false;
-            List<string> brokerIds;
-            List<TradierCachedOpenOrder> cancelsInFlight;
-            lock (_fillLock)
+            foreach (var orderID in order.BrokerId)
             {
-                brokerIds = order.BrokerId.ToList();
-                cancelsInFlight = brokerIds
-                    .Select(id => _cachedOpenOrdersByTradierOrderID.TryGetValue(Parse.Long(id), out var cached) ? cached : null)
-                    .Where(cached => cached != null)
-                    .ToList();
-                cancelsInFlight.ForEach(cached => cached.CancelInFlight = true);
-            }
-
-            try
-            {
-                foreach (var orderID in brokerIds)
+                var id = Parse.Long(orderID);
+                var response = CancelOrder(id, out var rawContent);
+                if (response == null)
                 {
-                    var id = Parse.Long(orderID);
-                    var response = CancelOrder(id, out var rawContent);
-                    if (response == null)
+                    // the filled closing part of an order crossing zero mustn't keep its opening part from being canceled
+                    if (rawContent != null && rawContent.Contains(OrderAlreadyFinalizedError))
                     {
-                        // the filled closing part of an order crossing zero mustn't keep its opening part from being canceled
-                        if (rawContent != null && rawContent.Contains(OrderAlreadyFinalizedError))
-                        {
-                            continue;
-                        }
-                        return false;
+                        continue;
                     }
-                    cancelRequested = true;
-                    if (response.Errors.Errors.IsNullOrEmpty() && response.Order.Status == "ok"
-                        && _cachedOpenOrdersByTradierOrderID.TryGetValue(id, out var tradierOrder))
-                    {
-                        tradierOrder.CancelPending = true;
-                    }
+                    return false;
                 }
-            }
-            finally
-            {
-                lock (_fillLock)
+                cancelRequested = true;
+                if (response.Errors.Errors.IsNullOrEmpty() && response.Order.Status == "ok"
+                    && _cachedOpenOrdersByTradierOrderID.TryGetValue(id, out var tradierOrder))
                 {
-                    cancelsInFlight.ForEach(cached => cached.CancelInFlight = false);
+                    tradierOrder.CancelPending = true;
                 }
             }
 
@@ -1300,12 +1274,6 @@ Interval	Data Available (Open)	Data Available (All)
                     var hasUpdatedOrder = updatedOrders.TryGetValue(cachedOrder.Key, out updatedOrder);
                     if (hasUpdatedOrder)
                     {
-                        if (updatedOrder.QuantityExecuted < cachedOrder.Value.Order.QuantityExecuted
-                            || cachedOrder.Value.AwaitsCancelAnswer(updatedOrder))
-                        {
-                            continue;
-                        }
-
                         // determine if the order has been updated and produce fills accordingly
                         ProcessPotentiallyUpdatedOrder(cachedOrder.Value, updatedOrder);
 
@@ -1323,7 +1291,6 @@ Interval	Data Available (Open)	Data Available (All)
                     }
 
                     var cachedOrderLocal = cachedOrder;
-                    var snapshotBeforeFetch = cachedOrder.Value.Order;
                     Task.Run(() =>
                     {
                         try
@@ -1342,9 +1309,7 @@ Interval	Data Available (Open)	Data Available (All)
                             lock (_fillLock)
                             {
                                 if (!_cachedOpenOrdersByTradierOrderID.TryGetValue(cachedOrderLocal.Key, out var currentCachedOrder)
-                                    || updatedOrderLocal.QuantityExecuted < currentCachedOrder.Order.QuantityExecuted
-                                    || updatedOrderLocal.QuantityExecuted == currentCachedOrder.Order.QuantityExecuted && currentCachedOrder.Order != snapshotBeforeFetch
-                                    || currentCachedOrder.AwaitsCancelAnswer(updatedOrderLocal))
+                                    || updatedOrderLocal.QuantityExecuted < currentCachedOrder.Order.QuantityExecuted)
                                 {
                                     return;
                                 }
@@ -1362,10 +1327,7 @@ Interval	Data Available (Open)	Data Available (All)
                         finally
                         {
                             // signal that we've left the task
-                            lock (_fillLock)
-                            {
-                                _reentranceGuardByTradierOrderID.Remove(cachedOrderLocal.Key);
-                            }
+                            _reentranceGuardByTradierOrderID.Remove(cachedOrderLocal.Key);
                         }
                     });
                 }
@@ -1660,7 +1622,8 @@ Interval	Data Available (Open)	Data Available (All)
                         new OrderFeeParameters(security, qcOrder));
                 }
 
-                if (leanOrderStatus == OrderStatus.Filled && cachedOrder.CancelPending && cachedOrder.PlacesOpeningPartOnFill)
+                if (leanOrderStatus == OrderStatus.Filled && cachedOrder.CancelPending
+                    && TryGetUpdateCrossZeroOrderQuantity(qcOrder, out var placedQuantity) && placedQuantity != qcOrder.Quantity)
                 {
                     fill.Status = OrderStatus.PartiallyFilled;
                     OnOrderEvent(fill);
@@ -2258,14 +2221,6 @@ Interval	Data Available (Open)	Data Available (All)
         {
             public bool EmittedOrderFee;
             public bool CancelPending;
-            /// <summary>
-            /// Whether this is the closing part of an order crossing zero, whose fill places the opening part
-            /// </summary>
-            public bool PlacesOpeningPartOnFill;
-            /// <summary>
-            /// Whether a cancel request for this order is waiting for Tradier's answer
-            /// </summary>
-            public bool CancelInFlight;
             public TradierOrder Order;
 
             public TradierCachedOpenOrder(TradierOrder order)
@@ -2283,16 +2238,6 @@ Interval	Data Available (Open)	Data Available (All)
             {
                 return !CancelPending && Order.Class == orderClass
                     && string.Equals(Order.Symbol, ticker, StringComparison.OrdinalIgnoreCase);
-            }
-
-            /// <summary>
-            /// Whether the given snapshot shows this closing part of an order crossing zero closed while its cancel
-            /// waits for Tradier's answer. Whether its fill places the opening part depends on that answer, so the
-            /// snapshot waits for the next poll
-            /// </summary>
-            public bool AwaitsCancelAnswer(TradierOrder snapshot)
-            {
-                return CancelInFlight && PlacesOpeningPartOnFill && OrderIsClosed(snapshot);
             }
         }
 
