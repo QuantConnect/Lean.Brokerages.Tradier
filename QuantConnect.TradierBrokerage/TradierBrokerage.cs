@@ -176,7 +176,9 @@ namespace QuantConnect.Brokerages.Tradier
         /// <summary>
         /// Execute a authenticated call and hand back the raw body of the last response:
         /// </summary>
-        private T Execute<T>(RestRequest request, TradierApiRequestType type, out string rawContent, string rootName = "", int max = 10) where T : new()
+        /// <param name="purpose">What the request is made for, it decides how the request reports that Tradier is still unavailable after the retries</param>
+        private T Execute<T>(RestRequest request, TradierApiRequestType type, out string rawContent, string rootName = "", int max = 10,
+            RequestPurpose purpose = RequestPurpose.Default) where T : new()
         {
             var method = "TradierBrokerage.Execute." + request.Resource;
             var parameters = request.Parameters.Select(x => x.Name + ": " + x.Value);
@@ -272,7 +274,10 @@ namespace QuantConnect.Brokerages.Tradier
                         ? "Tradier's API is likely temporarily unavailable, please contact support if it persists."
                         : $"Response: {raw.Content}";
 
-                    OnMessage(new BrokerageMessageEvent(BrokerageMessageType.Error, raw.StatusCode.ToStringInvariant(),
+                    var tradierUnavailable = raw.StatusCode == 0 || (int)raw.StatusCode >= 500;
+                    var messageType = tradierUnavailable ? GetOutageMessageType(purpose) : BrokerageMessageType.Error;
+
+                    OnMessage(new BrokerageMessageEvent(messageType, raw.StatusCode.ToStringInvariant(),
                         $"Tradier returned {raw.StatusCode} for {request.Method} {request.Resource} and the request " +
                         $"still failed after {max} retries. {detail}"));
 
@@ -338,6 +343,25 @@ namespace QuantConnect.Brokerages.Tradier
                 }
 
                 return response;
+            }
+        }
+
+        /// <summary>
+        /// Gets the type of the message a request uses to report that Tradier is unavailable (a 5xx or no response) after its retries.
+        /// Only the fill polling of a brokerage that tracks orders reports a disconnection, which lets Lean wait out a Tradier outage
+        /// </summary>
+        private BrokerageMessageType GetOutageMessageType(RequestPurpose purpose)
+        {
+            switch (purpose)
+            {
+                case RequestPurpose.FillPolling:
+                    return _orderProvider == null ? BrokerageMessageType.Error : BrokerageMessageType.Disconnect;
+
+                case RequestPurpose.OrderIdLookup:
+                    return BrokerageMessageType.Warning;
+
+                default:
+                    return BrokerageMessageType.Error;
             }
         }
 
@@ -437,11 +461,12 @@ namespace QuantConnect.Brokerages.Tradier
         /// Get Intraday and pending orders for users account: accounts/{account_id}/orders
         /// </summary>
         /// <param name="orders">The orders, empty if there are none or the request failed</param>
+        /// <param name="purpose">What the orders are read for</param>
         /// <returns>False if the request failed, the failure was already reported</returns>
-        private bool TryGetIntradayAndPendingOrders(out List<TradierOrder> orders)
+        private bool TryGetIntradayAndPendingOrders(out List<TradierOrder> orders, RequestPurpose purpose = RequestPurpose.Default)
         {
             var request = new RestRequest($"accounts/{_accountId}/orders");
-            var ordersContainer = Execute<TradierOrdersContainer>(request, TradierApiRequestType.Standard);
+            var ordersContainer = Execute<TradierOrdersContainer>(request, TradierApiRequestType.Standard, out _, purpose: purpose);
 
             orders = [];
             if (ordersContainer == null)
@@ -1221,7 +1246,7 @@ Interval	Data Available (Open)	Data Available (All)
                 {
                     Task.Run(() =>
                     {
-                        if (!TryGetIntradayAndPendingOrders(out var intradayAndPendingOrders))
+                        if (!TryGetIntradayAndPendingOrders(out var intradayAndPendingOrders, RequestPurpose.OrderIdLookup))
                         {
                             return;
                         }
@@ -1260,7 +1285,7 @@ Interval	Data Available (Open)	Data Available (All)
 
             try
             {
-                if (!TryGetIntradayAndPendingOrders(out var intradayAndPendingOrders))
+                if (!TryGetIntradayAndPendingOrders(out var intradayAndPendingOrders, RequestPurpose.FillPolling))
                 {
                     return;
                 }
@@ -1365,7 +1390,7 @@ Interval	Data Available (Open)	Data Available (All)
                             // so don't treat orders placed externally in the account as an error
                             if (_orderProvider != null && stillUnknownOrderIDs.Count > 0)
                             {
-                                if (!TryGetIntradayAndPendingOrders(out var intradayOrders))
+                                if (!TryGetIntradayAndPendingOrders(out var intradayOrders, RequestPurpose.OrderIdLookup))
                                 {
                                     // leave these ids unverified so the next poll rechecks them
                                     return;
@@ -1452,6 +1477,8 @@ Interval	Data Available (Open)	Data Available (All)
                         }
                     });
                 }
+
+                OnMessage(BrokerageMessageEvent.Reconnected("Tradier's API is available again."));
             }
             catch (Exception err)
             {

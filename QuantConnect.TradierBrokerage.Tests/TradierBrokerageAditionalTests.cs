@@ -43,6 +43,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
     {
         private const long BrokerageSideOrderId = 1234;
         private const string FinalizedOrderResponse = "{\"errors\":{\"error\":[\"order already in finalized state: filled\"]}}";
+        private const string ServiceUnavailablePage = "<html><head><title>503 Service Temporarily Unavailable</title></head><body></body></html>";
 
         [Test]
         public void InitializesFactoryFromComposer()
@@ -361,6 +362,197 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 Assert.IsTrue(message.Contains($"Response: {body}"), message);
             }
             restClient.Verify(x => x.Execute(It.IsAny<IRestRequest>()), Times.Exactly(2));
+        }
+
+        // A Tradier outage of a few minutes used to stop the algorithm once the fill poll ran out of retries. The poll reports
+        // it as a disconnection instead, which Lean waits out, and reports the fills again once Tradier is back
+        [Test]
+        public void ReportsAnOutageOfTheFillPollAsADisconnection()
+        {
+            var tradierAvailable = false;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>())).Returns(() => tradierAvailable
+                ? CreateResponse(SerializeOrders(CreateBrokerageSideOrder(TradierOrderStatus.Filled, quantityExecuted: 10m)))
+                : CreateResponse(ServiceUnavailablePage, HttpStatusCode.ServiceUnavailable));
+
+            var orderProvider = new OrderProvider();
+            var order = new MarketOrder(Symbols.SPY, 10m, DateTime.UtcNow);
+            order.BrokerId.Add(BrokerageSideOrderId.ToStringInvariant());
+            orderProvider.Add(order);
+            var brokerage = CreateBrokerageWithOrderTracking(orderProvider, restClient.Object);
+            InvokePrivate(brokerage, "UpdateCachedOpenOrder", BrokerageSideOrderId, CreateBrokerageSideOrder(TradierOrderStatus.Open));
+
+            List<BrokerageMessageEvent> messages = [];
+            brokerage.Message += (_, e) => messages.Add(e);
+            List<OrderEvent> orderEvents = [];
+            brokerage.OrdersStatusChanged += (_, events) => orderEvents.AddRange(events);
+            // the algorithm's OnBrokerageReconnect has to see the fills Tradier made during the outage
+            List<object> events = [];
+            brokerage.Message += (_, e) => events.Add(e.Type);
+            brokerage.OrdersStatusChanged += (_, statusEvents) => events.AddRange(statusEvents.Select(x => (object)x.Status));
+
+            InvokeCheckForFills(brokerage);
+
+            var disconnect = messages.Single();
+            Assert.AreEqual(BrokerageMessageType.Disconnect, disconnect.Type);
+            Assert.AreEqual("ServiceUnavailable", disconnect.Code);
+            Assert.IsTrue(disconnect.Message.Contains("Tradier's API is likely temporarily unavailable"), disconnect.Message);
+            Assert.IsEmpty(orderEvents);
+
+            tradierAvailable = true;
+            InvokeCheckForFills(brokerage);
+            InvokeCheckForFills(brokerage);
+
+            Assert.AreEqual(2, messages.Count);
+            Assert.AreEqual(BrokerageMessageType.Reconnect, messages[1].Type);
+            var fill = orderEvents.Single();
+            Assert.AreEqual(OrderStatus.Filled, fill.Status);
+            Assert.AreEqual(10m, fill.FillQuantity);
+            CollectionAssert.AreEqual(new object[] { BrokerageMessageType.Disconnect, OrderStatus.Filled, BrokerageMessageType.Reconnect }, events);
+        }
+
+        // The reconnection lets the algorithm act on its holdings, so it waits until a poll processed the orders Tradier returned
+        [Test]
+        public void ReportsTheReconnectionOnceThePollProcessedTheOrders()
+        {
+            var tradierAvailable = false;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>())).Returns(() => tradierAvailable
+                ? CreateResponse(SerializeOrders(CreateBrokerageSideOrder(TradierOrderStatus.Filled, quantityExecuted: 10m)))
+                : CreateResponse(ServiceUnavailablePage, HttpStatusCode.ServiceUnavailable));
+
+            var order = new MarketOrder(Symbols.SPY, 10m, DateTime.UtcNow);
+            order.BrokerId.Add(BrokerageSideOrderId.ToStringInvariant());
+            var orderProvider = new Mock<IOrderProvider>();
+            orderProvider.SetupSequence(x => x.GetOrdersByBrokerageId(BrokerageSideOrderId.ToStringInvariant()))
+                .Throws(new Exception("Processing failed"))
+                .Returns([order]);
+            var brokerage = CreateBrokerageWithOrderTracking(orderProvider.Object, restClient.Object);
+            InvokePrivate(brokerage, "UpdateCachedOpenOrder", BrokerageSideOrderId, CreateBrokerageSideOrder(TradierOrderStatus.Open));
+
+            List<object> events = [];
+            brokerage.Message += (_, e) => events.Add(e.Type == BrokerageMessageType.Disconnect || e.Type == BrokerageMessageType.Reconnect ? e.Type : e.Code);
+            brokerage.OrdersStatusChanged += (_, statusEvents) => events.AddRange(statusEvents.Select(x => (object)x.Status));
+
+            InvokeCheckForFills(brokerage);
+            tradierAvailable = true;
+            InvokeCheckForFills(brokerage);
+
+            CollectionAssert.AreEqual(new object[] { BrokerageMessageType.Disconnect, "CheckForFillsError" }, events);
+
+            InvokeCheckForFills(brokerage);
+
+            CollectionAssert.AreEqual(new object[] { BrokerageMessageType.Disconnect, "CheckForFillsError", OrderStatus.Filled, BrokerageMessageType.Reconnect }, events);
+        }
+
+        // Lean sends the messages of the data queue handler and of the brokerage to the same handler, so a Tradier instance used
+        // only for data must not report a connection state that would cancel the shutdown of a disconnected execution brokerage
+        [Test]
+        public void DataQueueHandlerDoesNotReportTheConnectionState()
+        {
+            var tradierAvailable = false;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>())).Returns(() => tradierAvailable
+                ? CreateResponse(SerializeOrders())
+                : CreateResponse(ServiceUnavailablePage, HttpStatusCode.ServiceUnavailable));
+            var brokerage = CreateBrokerageWithOrderTracking(null, restClient.Object);
+
+            List<BrokerageMessageEvent> messages = [];
+            brokerage.Message += (_, e) => messages.Add(e);
+
+            InvokeCheckForFills(brokerage);
+            tradierAvailable = true;
+            InvokeCheckForFills(brokerage);
+
+            var error = messages.Single();
+            Assert.AreEqual(BrokerageMessageType.Error, error.Type);
+            Assert.AreEqual("ServiceUnavailable", error.Code);
+        }
+
+        // Only the fill poll, which runs one at a time, reports the connection state. A background read of the orders that
+        // failed while the poll succeeded used to report a disconnection after the poll's reconnection, which Lean then
+        // waited on until it stopped the algorithm, although Tradier was available
+        [Test]
+        public void DoesNotReportAFailedVerificationOfUnknownOrdersAsADisconnection()
+        {
+            var brokerageSideOrder = CreateBrokerageSideOrder(TradierOrderStatus.Open);
+            // the order has to look newer than the brokerage instance for the fill polling to flag it
+            brokerageSideOrder.TransactionDate = DateTime.UtcNow.AddHours(1);
+
+            // the polls run on this thread and succeed, the verification runs in the background while Tradier is unavailable to it
+            var pollThreadId = Environment.CurrentManagedThreadId;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>())).Returns(() => Environment.CurrentManagedThreadId == pollThreadId
+                ? CreateResponse(SerializeOrders(brokerageSideOrder))
+                : CreateResponse(ServiceUnavailablePage, HttpStatusCode.ServiceUnavailable));
+
+            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+            List<BrokerageMessageEvent> messages = [];
+            var verificationFailed = new ManualResetEventSlim();
+            brokerage.Message += (_, e) =>
+            {
+                lock (messages) { messages.Add(e); }
+                if (e.Code == "ServiceUnavailable")
+                {
+                    verificationFailed.Set();
+                }
+            };
+
+            InvokeCheckForFills(brokerage);
+
+            // the verification starts two seconds after the order is flagged and retries for about 30 seconds, keep polling meanwhile
+            var deadline = DateTime.UtcNow.AddSeconds(60);
+            while (!verificationFailed.Wait(TimeSpan.FromMilliseconds(500)))
+            {
+                Assert.Less(DateTime.UtcNow, deadline, "The verification never failed");
+                InvokeCheckForFills(brokerage);
+            }
+            InvokeCheckForFills(brokerage);
+
+            lock (messages)
+            {
+                var warning = messages.Single();
+                Assert.AreEqual(BrokerageMessageType.Warning, warning.Type);
+                Assert.AreEqual("ServiceUnavailable", warning.Code);
+            }
+        }
+
+        // Waiting only helps while Tradier is unavailable: a client error, e.g. an account the token can't access, still stops the algorithm
+        [Test]
+        public void ReportsAClientErrorOfTheFillPollAsAnError()
+        {
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>()))
+                .Returns(() => CreateResponse("Unauthorized Account: VA000000", HttpStatusCode.BadRequest));
+
+            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+            List<BrokerageMessageEvent> messages = [];
+            brokerage.Message += (_, e) => messages.Add(e);
+
+            InvokeCheckForFills(brokerage);
+
+            var error = messages.Single();
+            Assert.AreEqual(BrokerageMessageType.Error, error.Type);
+            Assert.AreEqual("BadRequest", error.Code);
+        }
+
+        // Initialization can't start without the open orders, so it still fails when Tradier can't return them
+        [Test]
+        public void FailsToGetTheOpenOrdersDuringAnOutage()
+        {
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>()))
+                .Returns(() => CreateResponse(ServiceUnavailablePage, HttpStatusCode.ServiceUnavailable));
+
+            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+            List<BrokerageMessageEvent> messages = [];
+            brokerage.Message += (_, e) => messages.Add(e);
+
+            Assert.IsEmpty(brokerage.GetOpenOrders());
+
+            var error = messages.Single();
+            Assert.AreEqual(BrokerageMessageType.Error, error.Type);
+            Assert.AreEqual("ServiceUnavailable", error.Code);
         }
 
         // Orders placed in the Tradier account outside of the algorithm are offered to it through the
