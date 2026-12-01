@@ -102,7 +102,6 @@ namespace QuantConnect.Brokerages.Tradier
         private readonly CancellationTokenSource _cancellationTokenSource = new();
 
         private readonly object _fillLock = new object();
-        private readonly ConcurrentQueue<OrderEvent> _canceledOrderEvents = new();
         private readonly DateTime _initializationDateTime = DateTime.Now;
         private ConcurrentDictionary<long, TradierCachedOpenOrder> _cachedOpenOrdersByTradierOrderID;
 
@@ -989,21 +988,6 @@ Interval	Data Available (Open)	Data Available (All)
                 return false;
             }
 
-            var orderAtCancel = order.BrokerId
-                .Select(brokerId => _cachedOpenOrdersByTradierOrderID.TryGetValue(Parse.Long(brokerId), out var cached) ? cached.OrderAtCancel : null)
-                .FirstOrDefault(x => x != null);
-            if (orderAtCancel != null)
-            {
-                order.ApplyUpdateOrderRequest(new UpdateOrderRequest(DateTime.UtcNow, order.Id, new UpdateOrderFields
-                {
-                    Quantity = orderAtCancel.Quantity,
-                    LimitPrice = GetLimitPrice(orderAtCancel),
-                    StopPrice = GetStopPrice(orderAtCancel),
-                    Tag = orderAtCancel.Tag
-                }));
-                return false;
-            }
-
             if (!TryGetUpdateCrossZeroOrderQuantity(order, out _))
             {
                 OnMessage(new BrokerageMessageEvent(BrokerageMessageType.Warning, -1, "TradierBrokerage.UpdateOrder(): Unable to modify order quantities."));
@@ -1011,12 +995,9 @@ Interval	Data Available (Open)	Data Available (All)
             }
 
             // there's only one active tradier order per qc order, find it
-            var activeOrder = (
-                from brokerId in order.BrokerId
-                let id = Parse.Long(brokerId)
-                where _cachedOpenOrdersByTradierOrderID.ContainsKey(id)
-                select _cachedOpenOrdersByTradierOrderID[id]
-                ).SingleOrDefault();
+            var activeOrder = order.BrokerId
+                .Select(brokerId => _cachedOpenOrdersByTradierOrderID.TryGetValue(Parse.Long(brokerId), out var cached) ? cached : null)
+                .SingleOrDefault(cached => cached != null && !cached.CancelPending);
 
             if (activeOrder == null)
             {
@@ -1086,7 +1067,7 @@ Interval	Data Available (Open)	Data Available (All)
                 if (response.Errors.Errors.IsNullOrEmpty() && response.Order.Status == "ok"
                     && _cachedOpenOrdersByTradierOrderID.TryGetValue(id, out var tradierOrder))
                 {
-                    tradierOrder.OrderAtCancel = order.Clone();
+                    tradierOrder.CancelPending = true;
                 }
             }
 
@@ -1347,7 +1328,6 @@ Interval	Data Available (Open)	Data Available (All)
                         {
                             // signal that we've left the task
                             _reentranceGuardByTradierOrderID.Remove(cachedOrderLocal.Key);
-                            EmitCanceledOrderEvents();
                         }
                     });
                 }
@@ -1469,7 +1449,6 @@ Interval	Data Available (Open)	Data Available (All)
                         finally
                         {
                             _unknownTradierOrderIDs.EndVerification();
-                            EmitCanceledOrderEvents();
                         }
                     });
                 }
@@ -1482,19 +1461,6 @@ Interval	Data Available (Open)	Data Available (All)
             finally
             {
                 Monitor.Exit(_fillLock);
-                EmitCanceledOrderEvents();
-            }
-        }
-
-        /// <summary>
-        /// Reports the cancels the fill polling found once it released its lock, so an algorithm handling one can't hold
-        /// up the fills of other orders
-        /// </summary>
-        private void EmitCanceledOrderEvents()
-        {
-            while (_canceledOrderEvents.TryDequeue(out var canceledOrderEvent))
-            {
-                OnOrderEvent(canceledOrderEvent);
             }
         }
 
@@ -1667,8 +1633,7 @@ Interval	Data Available (Open)	Data Available (All)
                 // if we filled the order and have another contingent order waiting, submit it
                 if (!TryHandleRemainingCrossZeroOrder(qcOrder, fill))
                 {
-                    if (fill.Status == OrderStatus.Canceled) _canceledOrderEvents.Enqueue(fill);
-                    else OnOrderEvent(fill);
+                    OnOrderEvent(fill);
                 }
             }
 
@@ -2255,12 +2220,7 @@ Interval	Data Available (Open)	Data Available (All)
         private class TradierCachedOpenOrder
         {
             public bool EmittedOrderFee;
-            /// <summary>
-            /// The Lean order as it was when Tradier accepted its cancel. Lean applies an update before it asks the
-            /// brokerage, so refusing one while the cancel is pending restores the order from this
-            /// </summary>
-            public Order OrderAtCancel;
-            public bool CancelPending => OrderAtCancel != null;
+            public bool CancelPending;
             public TradierOrder Order;
 
             public TradierCachedOpenOrder(TradierOrder order)
