@@ -19,10 +19,14 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using QuantConnect.Brokerages;
 using QuantConnect.Brokerages.Tradier;
+using QuantConnect.Data.Market;
 using QuantConnect.Interfaces;
+using QuantConnect.Lean.Engine.Results;
 using QuantConnect.Logging;
 using QuantConnect.Orders;
 using QuantConnect.Securities;
+using QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests;
+using QuantConnect.Tests.Engine.DataFeeds;
 using QuantConnect.Util;
 using RestSharp;
 using System;
@@ -1045,6 +1049,111 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 orderEvents.Select(x => x.Status));
         }
 
+        // Lean applies an update before it asks the brokerage. Refused while the order's cancel is pending, the update
+        // mustn't change the order, so what it executed before the cancel is accounted as the order the algorithm placed
+        [Test]
+        public void KeepsTheOrderAsItWasWhenAnUpdateIsRefusedWhileItsCancelIsPending()
+        {
+            var algorithm = new AlgorithmStub();
+            algorithm.SetCash(100000);
+            var security = algorithm.AddEquity("SPY");
+            security.SetMarketPrice(new Tick { Value = 100m });
+            security.Holdings.SetHoldings(100m, 20m);
+            algorithm.SetFinishedWarmingUp();
+
+            var canceledOrder = CreateBrokerageSideOrder(TradierOrderStatus.Canceled, quantityExecuted: 4m, type: TradierOrderType.Limit);
+            canceledOrder.Direction = TradierOrderDirection.Sell;
+            canceledOrder.LastFillPrice = canceledOrder.AverageFillPrice = 120m;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.POST || r.Method == Method.DELETE)))
+                .Returns(() => CreateResponse($"{{\"order\":{{\"id\":{BrokerageSideOrderId},\"status\":\"ok\"}}}}"));
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET && r.Resource.EndsWith("/orders"))))
+                .Returns(() => CreateResponse(SerializeOrders(canceledOrder)));
+
+            var transactionHandler = new BrokerageTransactionHandlerTests.TestBrokerageTransactionHandler();
+            var brokerage = CreateBrokerageWithOrderTracking(transactionHandler, restClient.Object);
+            SetPrivateField(typeof(TradierBrokerage), brokerage, "_securityProvider", algorithm.Portfolio);
+            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            try
+            {
+                var ticket = algorithm.LimitOrder(security.Symbol, -10, 120m);
+                transactionHandler.PumpPendingRequests();
+                ticket.Cancel();
+                transactionHandler.PumpPendingRequests();
+                ticket.UpdateQuantity(2);
+                transactionHandler.PumpPendingRequests();
+                Assert.IsTrue(ticket.UpdateRequests.Single().Response.IsError);
+                Assert.AreEqual(-10m, ticket.Quantity);
+
+                InvokeCheckForFills(brokerage);
+
+                Assert.AreEqual(OrderStatus.Canceled, ticket.Status);
+                Assert.AreEqual(-10m, ticket.Quantity);
+                Assert.AreEqual(-4m, ticket.QuantityFilled);
+                Assert.AreEqual(16m, security.Holdings.Quantity);
+                Assert.AreEqual(100m, security.Holdings.AveragePrice);
+                Assert.AreEqual(80m, security.Holdings.Profit);
+            }
+            finally
+            {
+                transactionHandler.Exit();
+            }
+        }
+
+        // Lean notifies the algorithm on the thread that reports the event. The fill polling reports a cancel once it
+        // released its lock, so the next poll reports the fill of an order the algorithm waits for while it handles it
+        [Test]
+        public void ReportsTheFillOfAnotherOrderWhileTheAlgorithmHandlesACancel()
+        {
+            var otherOrderId = BrokerageSideOrderId + 1;
+            var polls = 0;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET && r.Resource.EndsWith("/orders"))))
+                .Returns(() =>
+                {
+                    var firstPoll = Interlocked.Increment(ref polls) == 1;
+                    var otherOrder = CreateBrokerageSideOrder(firstPoll ? TradierOrderStatus.Open : TradierOrderStatus.Filled, firstPoll ? 0m : 10m);
+                    otherOrder.Id = otherOrderId;
+                    otherOrder.Symbol = "AAPL";
+                    return CreateResponse(firstPoll
+                        ? SerializeOrders(CreateBrokerageSideOrder(TradierOrderStatus.Canceled), otherOrder)
+                        : SerializeOrders(otherOrder));
+                });
+
+            var (brokerage, order, _) = CreateBrokerageWithCachedOpenOrder(restClient.Object);
+            var otherOrder = new MarketOrder(Symbols.AAPL, 10m, DateTime.UtcNow);
+            otherOrder.BrokerId.Add(otherOrderId.ToStringInvariant());
+            GetPrivateField<OrderProvider>(typeof(TradierBrokerage), brokerage, "_orderProvider").Add(otherOrder);
+            var cachedOtherOrder = CreateBrokerageSideOrder(TradierOrderStatus.Open);
+            cachedOtherOrder.Id = otherOrderId;
+            cachedOtherOrder.Symbol = "AAPL";
+            InvokePrivate(brokerage, "UpdateCachedOpenOrder", otherOrderId, cachedOtherOrder);
+
+            using var otherOrderFilled = new ManualResetEventSlim(false);
+            bool? filledWhileHandlingTheCancel = null;
+            brokerage.OrdersStatusChanged += (_, events) =>
+            {
+                foreach (var orderEvent in events)
+                {
+                    if (orderEvent.OrderId == otherOrder.Id && orderEvent.Status == OrderStatus.Filled)
+                    {
+                        otherOrderFilled.Set();
+                    }
+                    else if (orderEvent.OrderId == order.Id && orderEvent.Status == OrderStatus.Canceled)
+                    {
+                        // the algorithm waits for the fill of another order, which the next poll reports
+                        Task.Run(() => InvokeCheckForFills(brokerage));
+                        filledWhileHandlingTheCancel = otherOrderFilled.Wait(TimeSpan.FromSeconds(5));
+                    }
+                }
+            };
+
+            InvokeCheckForFills(brokerage);
+
+            Assert.IsTrue(filledWhileHandlingTheCancel);
+        }
+
         // The order of an accepted cancel stays cached until the fill polling sees it canceled, a new order for the same
         // symbol mustn't cancel it again
         [TestCase(true)]
@@ -1362,7 +1471,10 @@ namespace QuantConnect.Tests.Brokerages.Tradier
 
         private static BrokerageSideOrderResult InvokeHandleBrokerageSideOrder(TradierBrokerage brokerage, TradierOrder brokerageSideOrder)
         {
-            return (BrokerageSideOrderResult)InvokePrivate(brokerage, "HandleBrokerageSideOrder", brokerageSideOrder);
+            var result = (BrokerageSideOrderResult)InvokePrivate(brokerage, "HandleBrokerageSideOrder", brokerageSideOrder);
+            // like the verification of unknown orders, report the cancels once the order is handled
+            InvokePrivate(brokerage, "EmitCanceledOrderEvents");
+            return result;
         }
 
         private static IRestResponse CreateResponse(string content, HttpStatusCode statusCode = HttpStatusCode.OK)
