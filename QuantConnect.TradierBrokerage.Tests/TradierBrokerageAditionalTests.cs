@@ -1503,6 +1503,21 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             };
         }
 
+        // A rename between subscribing and unsubscribing changes the ticker an equity option maps to
+        [Test]
+        public void UnsubscribeRemovesTheTickerTheSymbolWasSubscribedUnder()
+        {
+            var brokerage = new TradierBrokerage();
+            SetPrivateField(typeof(TradierBrokerage), brokerage, "_symbolMapper", new TradierSymbolMapper(_ => null));
+            var option = Symbol.CreateOption(Symbols.AAPL, Market.USA, OptionStyle.American, OptionRight.Call, 150m, new DateTime(2027, 1, 15));
+            var subscribedTickers = GetPrivateField<ConcurrentDictionary<string, Symbol>>(typeof(TradierBrokerage), brokerage, "_subscribedTickers");
+            subscribedTickers["OLDTICKER270115C00150000"] = option;
+
+            InvokePrivate(brokerage, "Unsubscribe", new List<Symbol> { option });
+
+            CollectionAssert.IsEmpty(subscribedTickers);
+        }
+
         // Builds a brokerage with just the state the brokerage side order handling needs, skipping the heavy Initialize
         // (license validation, timers, streaming threads) that a full construction would trigger.
         private static TradierBrokerage CreateBrokerageWithOrderTracking(IOrderProvider orderProvider, IRestClient restClient = null)

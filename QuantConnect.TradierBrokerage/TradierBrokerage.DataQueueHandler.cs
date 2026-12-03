@@ -150,15 +150,10 @@ namespace QuantConnect.Brokerages.Tradier
 
             foreach (var symbol in symbols)
             {
-                if (!symbol.IsCanonical())
+                // Remove the ticker the symbol was subscribed under: a rename since then changes an equity option's mapped ticker
+                foreach (var ticker in _subscribedTickers.Where(x => x.Value == symbol).Select(x => x.Key).ToList())
                 {
-                    var ticker = _symbolMapper.GetBrokerageSymbol(symbol);
-                    if (_subscribedTickers.ContainsKey(ticker))
-                    {
-                        Symbol removedSymbol;
-                        _subscribedTickers.TryRemove(ticker, out removedSymbol);
-                        symbolsRemoved = true;
-                    }
+                    symbolsRemoved |= _subscribedTickers.TryRemove(ticker, out _);
                 }
             }
 

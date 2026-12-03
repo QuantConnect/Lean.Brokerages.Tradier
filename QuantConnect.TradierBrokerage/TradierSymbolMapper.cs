@@ -136,7 +136,9 @@ namespace QuantConnect.Brokerages.Tradier
                         
                         var underlyingSymbol = Symbol.Create(originalUnderlying, SecurityType.Equity, Market.USA);
 
-                        return Symbol.CreateOption(underlyingSymbol, Market.USA, 
+                        // Keep a root of the option's own (SQQQ2 on SQQQ): the standard root names another contract
+                        var targetOption = optionTicker == originalUnderlying.Replace(".", "") ? null : optionTicker;
+                        return Symbol.CreateOption(underlyingSymbol, targetOption, Market.USA,
                             securityType.DefaultOptionStyle(), right, strike, expiration);
 
                     default:
@@ -159,9 +161,14 @@ namespace QuantConnect.Brokerages.Tradier
         /// <returns>The brokerage symbol for the option.</returns>
         private static string GenerateOptionBrokerageSymbols(Symbol symbol)
         {
-            // An index option can trade under a root of its own (SPXW on SPX), which the option ticker carries and the index does not.
-            // An equity option trades under the underlying's current ticker, not its first one (GOOGL's SID ticker is GOOG).
-            var root = symbol.SecurityType == SecurityType.IndexOption ? symbol.ID.Symbol : SecurityIdentifier.Ticker(symbol.Underlying, DateTime.UtcNow);
+            // An option can trade under a root of its own (SPXW on SPX, SQQQ2 on SQQQ), which the option ticker carries.
+            // A standard equity option trades under the underlying's current ticker, not its first one (GOOGL's SID ticker is GOOG),
+            // which only an underlying with a mapped SID can resolve.
+            var root = symbol.ID.Symbol;
+            if (symbol.SecurityType == SecurityType.Option && root == symbol.Underlying.ID.Symbol && symbol.Underlying.ID.Date != SecurityIdentifier.DefaultDate)
+            {
+                root = SecurityIdentifier.Ticker(symbol.Underlying, DateTime.UtcNow);
+            }
             return SymbolRepresentation.GenerateOptionTickerOSICompact(
                 root,
                 symbol.ID.OptionRight,
