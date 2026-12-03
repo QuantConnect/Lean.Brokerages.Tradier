@@ -66,6 +66,8 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             "QQQ250725P00350000" => "QQQ",
             "SPY210319C00410000" => "SPY",
             "AAPL250117C00150000" => "AAPL",
+            "GOOGL270319C00290000" => "GOOGL",
+            "GOOG270319C00290000" => "GOOG",
             _ => throw new NotImplementedException($"{nameof(TradierSymbolMapperTests)}.{nameof(GetMockUnderlyingAsset)}: Add mapping for test brokerage symbol '{brokerageSymbol}'")
         };
 
@@ -79,6 +81,24 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         public void ReturnsCorrectBrokerageSymbol(Symbol leanSymbol, string expectedBrokerSymbol)
         {
             Assert.AreEqual(expectedBrokerSymbol, _symbolMapper.GetBrokerageSymbol(leanSymbol));
+        }
+
+        // The SID keeps the ticker an equity first listed under: GOOGL's is GOOG and GOOG's is GOOCV.
+        // Tradier roots an equity option on the underlying's ticker today.
+        [TestCase("GOOGL", "GOOGL270319C00290000")]
+        [TestCase("GOOG", "GOOG270319C00290000")]
+        public void MapsOptionOnRenamedUnderlyingByItsCurrentTicker(string underlyingTicker, string expectedBrokerSymbol)
+        {
+            TestGlobals.Initialize();
+            var underlying = Symbol.Create(underlyingTicker, SecurityType.Equity, Market.USA);
+            Assert.AreNotEqual(underlyingTicker, underlying.ID.Symbol);
+
+            var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
+            Assert.AreEqual(expectedBrokerSymbol, _symbolMapper.GetBrokerageSymbol(option));
+
+            var leanSymbol = _symbolMapper.GetLeanSymbol(expectedBrokerSymbol);
+            Assert.AreEqual(option, leanSymbol);
+            Assert.AreEqual(underlyingTicker, leanSymbol.Underlying.Value);
         }
     }
 }

@@ -159,8 +159,11 @@ namespace QuantConnect.Brokerages.Tradier
         /// <returns>The brokerage symbol for the option.</returns>
         private static string GenerateOptionBrokerageSymbols(Symbol symbol)
         {
+            // An index option can trade under a root of its own (SPXW on SPX), which the option ticker carries and the index does not.
+            // An equity option trades under the underlying's current ticker, not its first one (GOOGL's SID ticker is GOOG).
+            var root = symbol.SecurityType == SecurityType.IndexOption ? symbol.ID.Symbol : SecurityIdentifier.Ticker(symbol.Underlying, DateTime.UtcNow);
             return SymbolRepresentation.GenerateOptionTickerOSICompact(
-                symbol.ID.Symbol,
+                root,
                 symbol.ID.OptionRight,
                 symbol.ID.StrikePrice,
                 symbol.ID.Date).Replace(" ", "").Replace(".", "");
