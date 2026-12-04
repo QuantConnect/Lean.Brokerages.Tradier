@@ -66,6 +66,12 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             "QQQ250725P00350000" => "QQQ",
             "SPY210319C00410000" => "SPY",
             "AAPL250117C00150000" => "AAPL",
+            "GOOGL270319C00290000" => "GOOGL",
+            "GOOG270319C00290000" => "GOOG",
+            "SQQQ2270115C00018000" => "SQQQ",
+            "GOOGL1270319C00290000" => "GOOGL",
+            "WMI270319C00100000" => "WM",
+            "WM270319C00100000" => "WM",
             _ => throw new NotImplementedException($"{nameof(TradierSymbolMapperTests)}.{nameof(GetMockUnderlyingAsset)}: Add mapping for test brokerage symbol '{brokerageSymbol}'")
         };
 
@@ -79,6 +85,64 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         public void ReturnsCorrectBrokerageSymbol(Symbol leanSymbol, string expectedBrokerSymbol)
         {
             Assert.AreEqual(expectedBrokerSymbol, _symbolMapper.GetBrokerageSymbol(leanSymbol));
+        }
+
+        // The SID keeps the ticker an equity first listed under: GOOGL's is GOOG and GOOG's is GOOCV.
+        // Tradier roots an equity option on the underlying's ticker today.
+        [TestCase("GOOGL", "GOOGL270319C00290000")]
+        [TestCase("GOOG", "GOOG270319C00290000")]
+        public void MapsOptionOnRenamedUnderlyingByItsCurrentTicker(string underlyingTicker, string expectedBrokerSymbol)
+        {
+            TestGlobals.Initialize();
+            var underlying = Symbol.Create(underlyingTicker, SecurityType.Equity, Market.USA);
+            Assert.AreNotEqual(underlyingTicker, underlying.ID.Symbol);
+
+            var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
+            Assert.AreEqual(expectedBrokerSymbol, _symbolMapper.GetBrokerageSymbol(option));
+
+            var leanSymbol = _symbolMapper.GetLeanSymbol(expectedBrokerSymbol);
+            Assert.AreEqual(option, leanSymbol);
+            Assert.AreEqual(underlyingTicker, leanSymbol.Underlying.Value);
+        }
+
+        // An underlying without a mapped SID can't resolve another ticker: its option keeps the one it was created with
+        [Test]
+        public void MapsOptionOnUnmappedUnderlyingByItsOwnTicker()
+        {
+            TestGlobals.Initialize();
+            var option = Symbol.CreateOption("GOOG", Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19), mapSymbol: false);
+            Assert.AreEqual("GOOG270319C00290000", _symbolMapper.GetBrokerageSymbol(option));
+        }
+
+        // An option created with a root of its own (an adjusted contract) trades under it, which names another contract than the standard root
+        [TestCase("SQQQ", "SQQQ2", 18, 2027, 1, 15, "SQQQ2270115C00018000")]
+        [TestCase("GOOGL", "GOOGL1", 290, 2027, 3, 19, "GOOGL1270319C00290000")]
+        public void KeepsTheOptionsOwnRoot(string underlyingTicker, string root, decimal strike, int year, int month, int day, string expectedBrokerSymbol)
+        {
+            TestGlobals.Initialize();
+            var underlying = Symbol.Create(underlyingTicker, SecurityType.Equity, Market.USA);
+            var option = Symbol.CreateOption(underlying, root, Market.USA, OptionStyle.American, OptionRight.Call, strike, new DateTime(year, month, day));
+            Assert.AreEqual(expectedBrokerSymbol, _symbolMapper.GetBrokerageSymbol(option));
+        }
+
+        // Tradier can name the underlying by its new ticker while the option root is still a former one (WMI on WM, until the
+        // root moves too): that's the standard contract, which trades under the symbol Tradier lists until then
+        [Test]
+        public void KeepsTheListedSymbolOfAnOptionUnderAFormerTickerOfTheUnderlying()
+        {
+            TestGlobals.Initialize();
+            var symbolMapper = new TradierSymbolMapper(GetMockUnderlyingAsset);
+            var underlying = Symbol.Create("WM", SecurityType.Equity, Market.USA);
+            var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 100m, new DateTime(2027, 3, 19));
+            Assert.AreEqual("WM270319C00100000", symbolMapper.GetBrokerageSymbol(option));
+
+            // Before the option root moves
+            Assert.AreEqual(option, symbolMapper.GetLeanSymbol("WMI270319C00100000"));
+            Assert.AreEqual("WMI270319C00100000", symbolMapper.GetBrokerageSymbol(option));
+
+            // After it moves
+            Assert.AreEqual(option, symbolMapper.GetLeanSymbol("WM270319C00100000"));
+            Assert.AreEqual("WM270319C00100000", symbolMapper.GetBrokerageSymbol(option));
         }
     }
 }

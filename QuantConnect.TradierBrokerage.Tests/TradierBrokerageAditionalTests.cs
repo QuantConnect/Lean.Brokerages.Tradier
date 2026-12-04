@@ -1503,6 +1503,49 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             };
         }
 
+        // A rename between subscribing and unsubscribing changes the ticker an equity option maps to, and a reconnect
+        // subscribes it again under the new one
+        [Test]
+        public void UnsubscribeRemovesEveryTickerTheSymbolWasSubscribedUnder()
+        {
+            TestGlobals.Initialize();
+            var brokerage = new TradierBrokerage();
+            var symbolMapper = new TradierSymbolMapper(_ => "WM");
+            SetPrivateField(typeof(TradierBrokerage), brokerage, "_symbolMapper", symbolMapper);
+            var underlying = Symbol.Create("WM", SecurityType.Equity, Market.USA);
+            var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 100m, new DateTime(2027, 3, 19));
+            var subscribedTickers = GetPrivateField<ConcurrentDictionary<string, Symbol>>(typeof(TradierBrokerage), brokerage, "_subscribedTickers");
+
+            InvokePrivate(brokerage, "Subscribe", new List<Symbol> { option });
+            symbolMapper.GetLeanSymbol("WMI270319C00100000");
+            InvokePrivate(brokerage, "Subscribe", new List<Symbol> { option });
+            CollectionAssert.AreEquivalent(new[] { "WM270319C00100000", "WMI270319C00100000" }, subscribedTickers.Keys);
+
+            InvokePrivate(brokerage, "Unsubscribe", new List<Symbol> { option });
+
+            CollectionAssert.IsEmpty(subscribedTickers);
+        }
+
+        // An order rebuilt from its SID, as Lean deserializes it, has the underlying's first ticker (GOOGL's is GOOG): Tradier needs
+        // the underlying the option symbol names, which an adjusted contract (SQQQ2) doesn't carry in its root
+        [TestCase("GOOGL", null, "GOOGL270319C00290000")]
+        [TestCase("SQQQ", "SQQQ2", "SQQQ2270319C00290000")]
+        public void PlaceOrderRequestNamesTheUnderlyingOfTheOptionSymbol(string underlyingTicker, string root, string expectedOptionSymbol)
+        {
+            TestGlobals.Initialize();
+            var underlying = Symbol.Create(underlyingTicker, SecurityType.Equity, Market.USA);
+            var created = Symbol.CreateOption(underlying, root, Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
+            var option = new Symbol(SecurityIdentifier.Parse(created.ID.ToString()), created.Value);
+            var order = new MarketOrder(option, 1, DateTime.UtcNow);
+
+            var requestType = typeof(TradierBrokerage).GetNestedType("TradierPlaceOrderRequest", BindingFlags.NonPublic);
+            var request = Activator.CreateInstance(requestType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+                [order, 1m, TradierOrderClass.Option, 0m, OrderType.Market, new TradierSymbolMapper(_ => null), null], null);
+
+            Assert.AreEqual(underlyingTicker, requestType.GetField("Symbol").GetValue(request));
+            Assert.AreEqual(expectedOptionSymbol, requestType.GetField("OptionSymbol").GetValue(request));
+        }
+
         // Builds a brokerage with just the state the brokerage side order handling needs, skipping the heavy Initialize
         // (license validation, timers, streaming threads) that a full construction would trigger.
         private static TradierBrokerage CreateBrokerageWithOrderTracking(IOrderProvider orderProvider, IRestClient restClient = null)

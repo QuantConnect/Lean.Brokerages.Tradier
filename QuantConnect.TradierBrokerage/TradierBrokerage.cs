@@ -2289,7 +2289,8 @@ Interval	Data Available (Open)	Data Available (All)
                 if (TradierSymbolMapper.SupportedOptionTypes.Contains(order.SecurityType))
                 {
                     OptionSymbol = symbolMapper.GetBrokerageSymbol(order.Symbol);
-                    Symbol = order.Symbol.Underlying.Value;
+                    // The underlying's current ticker, as the option symbol of a standard equity option has
+                    Symbol = TradierSymbolMapper.GetUnderlyingTicker(order.Symbol);
                 }
                 else
                 {

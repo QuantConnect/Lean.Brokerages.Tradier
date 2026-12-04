@@ -14,6 +14,9 @@
 */
 
 using QuantConnect.Configuration;
+using QuantConnect.Data.Auxiliary;
+using QuantConnect.Interfaces;
+using QuantConnect.Util;
 using QuantConnect.Logging;
 using System;
 using System.Collections.Concurrent;
@@ -50,6 +53,11 @@ namespace QuantConnect.Brokerages.Tradier
         private static readonly ConcurrentDictionary<string, string> _leanUnderlyingSymbol = [];
 
         /// <summary>
+        /// Tradier's symbol for each option it lists under a former ticker of the underlying
+        /// </summary>
+        private readonly ConcurrentDictionary<Symbol, string> _listedOptionSymbols = [];
+
+        /// <summary>
         /// Initializes a new instance of the TradierSymbolMapper class.
         /// </summary>
         /// <param name="getUnderlyingAssetFunction">Function to get underlying asset for a brokerage symbol.</param>
@@ -69,7 +77,7 @@ namespace QuantConnect.Brokerages.Tradier
             {
                 case SecurityType.Option:
                 case SecurityType.IndexOption:
-                    return GenerateOptionBrokerageSymbols(symbol);
+                    return _listedOptionSymbols.TryGetValue(symbol, out var listedSymbol) ? listedSymbol : GenerateOptionBrokerageSymbols(symbol);
                 
                 case SecurityType.Equity:
                 case SecurityType.Index:
@@ -136,8 +144,21 @@ namespace QuantConnect.Brokerages.Tradier
                         
                         var underlyingSymbol = Symbol.Create(originalUnderlying, SecurityType.Equity, Market.USA);
 
-                        return Symbol.CreateOption(underlyingSymbol, Market.USA, 
+                        var option = Symbol.CreateOption(underlyingSymbol, Market.USA,
                             securityType.DefaultOptionStyle(), right, strike, expiration);
+
+                        // After a rename the option root can stay a former ticker of the underlying for a while (TCBI on TXCP, OCC memo 60171):
+                        // keep sending the contract the symbol Tradier lists it under, until Tradier lists it under another
+                        var mapFile = Composer.Instance.GetPart<IMapFileProvider>().Get(AuxiliaryDataKey.Create(underlyingSymbol)).ResolveMapFile(underlyingSymbol);
+                        if (optionTicker != originalUnderlying.Replace(".", "") && mapFile.Any(row => row.MappedSymbol.Replace(".", "") == optionTicker))
+                        {
+                            _listedOptionSymbols[option] = brokerageSymbol;
+                        }
+                        else
+                        {
+                            _listedOptionSymbols.TryRemove(option, out _);
+                        }
+                        return option;
 
                     default:
                         throw new NotSupportedException($"{nameof(TradierSymbolMapper)}.{nameof(GetLeanSymbol)}: Unsupported security type for option symbol '{brokerageSymbol}'");
@@ -159,11 +180,30 @@ namespace QuantConnect.Brokerages.Tradier
         /// <returns>The brokerage symbol for the option.</returns>
         private static string GenerateOptionBrokerageSymbols(Symbol symbol)
         {
+            // An option can trade under a root of its own (SPXW on SPX, SQQQ2 on SQQQ), which the option ticker carries.
+            // A standard equity option trades under the underlying's current ticker
+            var root = symbol.ID.Symbol;
+            if (symbol.SecurityType == SecurityType.Option && root == symbol.Underlying.ID.Symbol)
+            {
+                root = GetUnderlyingTicker(symbol);
+            }
             return SymbolRepresentation.GenerateOptionTickerOSICompact(
-                symbol.ID.Symbol,
+                root,
                 symbol.ID.OptionRight,
                 symbol.ID.StrikePrice,
                 symbol.ID.Date).Replace(" ", "").Replace(".", "");
+        }
+
+        /// <summary>
+        /// Gets the ticker an option's underlying trades under today, which is not its SID's first one after a rename (GOOGL's is GOOG)
+        /// </summary>
+        /// <param name="option">The option symbol</param>
+        /// <returns>The underlying's current ticker</returns>
+        internal static string GetUnderlyingTicker(Symbol option)
+        {
+            // Only an underlying with a mapped SID can resolve it
+            var underlying = option.Underlying;
+            return underlying.ID.Date != SecurityIdentifier.DefaultDate ? SecurityIdentifier.Ticker(underlying, DateTime.UtcNow) : underlying.Value;
         }
 
         /// <summary>

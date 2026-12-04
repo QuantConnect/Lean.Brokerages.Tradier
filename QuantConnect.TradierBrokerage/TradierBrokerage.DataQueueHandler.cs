@@ -128,9 +128,8 @@ namespace QuantConnect.Brokerages.Tradier
                 if (!symbol.IsCanonical())
                 {
                     var ticker = _symbolMapper.GetBrokerageSymbol(symbol);
-                    if (!_subscribedTickers.ContainsKey(ticker))
+                    if (_subscribedTickers.TryAdd(ticker, symbol))
                     {
-                        _subscribedTickers.TryAdd(ticker, symbol);
                         symbolsAdded = true;
                     }
                 }
@@ -148,17 +147,13 @@ namespace QuantConnect.Brokerages.Tradier
         {
             var symbolsRemoved = false;
 
-            foreach (var symbol in symbols)
+            // Every ticker the symbol was subscribed under: a rename can change the ticker an equity option maps to
+            var removedSymbols = symbols.ToHashSet();
+            foreach (var subscription in _subscribedTickers)
             {
-                if (!symbol.IsCanonical())
+                if (removedSymbols.Contains(subscription.Value))
                 {
-                    var ticker = _symbolMapper.GetBrokerageSymbol(symbol);
-                    if (_subscribedTickers.ContainsKey(ticker))
-                    {
-                        Symbol removedSymbol;
-                        _subscribedTickers.TryRemove(ticker, out removedSymbol);
-                        symbolsRemoved = true;
-                    }
+                    symbolsRemoved |= _subscribedTickers.TryRemove(subscription.Key, out _);
                 }
             }
 
