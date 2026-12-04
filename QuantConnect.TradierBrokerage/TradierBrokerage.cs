@@ -2154,7 +2154,6 @@ Interval	Data Available (Open)	Data Available (All)
                 {
                     // on error we clear our state, on Open we will re susbscribe
                     _subscribedTickers.Clear();
-                    _tickerBySymbol.Clear();
                     _streamSession = null;
                 }
             };

@@ -43,8 +43,6 @@ namespace QuantConnect.Brokerages.Tradier
         private TradierStreamSession _streamSession;
 
         private readonly ConcurrentDictionary<string, Symbol> _subscribedTickers = new ConcurrentDictionary<string, Symbol>();
-        // The ticker each symbol was subscribed under: a rename since then changes an equity option's mapped ticker
-        private readonly ConcurrentDictionary<Symbol, string> _tickerBySymbol = new ConcurrentDictionary<Symbol, string>();
 
         /// <summary>
         /// Sets the job we're subscribing for
@@ -132,7 +130,6 @@ namespace QuantConnect.Brokerages.Tradier
                     var ticker = _symbolMapper.GetBrokerageSymbol(symbol);
                     if (_subscribedTickers.TryAdd(ticker, symbol))
                     {
-                        _tickerBySymbol[symbol] = ticker;
                         symbolsAdded = true;
                     }
                 }
@@ -150,11 +147,13 @@ namespace QuantConnect.Brokerages.Tradier
         {
             var symbolsRemoved = false;
 
-            foreach (var symbol in symbols)
+            // Every ticker the symbol was subscribed under: a rename can change the ticker an equity option maps to
+            var removedSymbols = symbols.ToHashSet();
+            foreach (var subscription in _subscribedTickers)
             {
-                if (_tickerBySymbol.TryRemove(symbol, out var ticker))
+                if (removedSymbols.Contains(subscription.Value))
                 {
-                    symbolsRemoved |= _subscribedTickers.TryRemove(ticker, out _);
+                    symbolsRemoved |= _subscribedTickers.TryRemove(subscription.Key, out _);
                 }
             }
 

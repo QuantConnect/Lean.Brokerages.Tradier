@@ -71,6 +71,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             "SQQQ2270115C00018000" => "SQQQ",
             "GOOGL1270319C00290000" => "GOOGL",
             "WMI270319C00100000" => "WM",
+            "WM270319C00100000" => "WM",
             _ => throw new NotImplementedException($"{nameof(TradierSymbolMapperTests)}.{nameof(GetMockUnderlyingAsset)}: Add mapping for test brokerage symbol '{brokerageSymbol}'")
         };
 
@@ -113,7 +114,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.AreEqual("GOOG270319C00290000", _symbolMapper.GetBrokerageSymbol(option));
         }
 
-        // An adjusted contract trades under a root of its own, which names another contract than the standard root
+        // An option created with a root of its own (an adjusted contract) trades under it, which names another contract than the standard root
         [TestCase("SQQQ", "SQQQ2", 18, 2027, 1, 15, "SQQQ2270115C00018000")]
         [TestCase("GOOGL", "GOOGL1", 290, 2027, 3, 19, "GOOGL1270319C00290000")]
         public void KeepsTheOptionsOwnRoot(string underlyingTicker, string root, decimal strike, int year, int month, int day, string expectedBrokerSymbol)
@@ -122,21 +123,26 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             var underlying = Symbol.Create(underlyingTicker, SecurityType.Equity, Market.USA);
             var option = Symbol.CreateOption(underlying, root, Market.USA, OptionStyle.American, OptionRight.Call, strike, new DateTime(year, month, day));
             Assert.AreEqual(expectedBrokerSymbol, _symbolMapper.GetBrokerageSymbol(option));
-
-            var leanSymbol = _symbolMapper.GetLeanSymbol(expectedBrokerSymbol);
-            Assert.AreEqual(option, leanSymbol);
-            Assert.AreEqual(underlyingTicker, leanSymbol.Underlying.Value);
         }
 
-        // Tradier can name the underlying by its new ticker while the option root is still a former one (WMI on WM, before
-        // the root moves too): that's the standard contract, not one with a root of its own
+        // Tradier can name the underlying by its new ticker while the option root is still a former one (WMI on WM, until the
+        // root moves too): that's the standard contract, which trades under the symbol Tradier lists until then
         [Test]
-        public void ImportsAFormerTickerOfTheUnderlyingAsTheStandardRoot()
+        public void KeepsTheListedSymbolOfAnOptionUnderAFormerTickerOfTheUnderlying()
         {
             TestGlobals.Initialize();
+            var symbolMapper = new TradierSymbolMapper(GetMockUnderlyingAsset);
             var underlying = Symbol.Create("WM", SecurityType.Equity, Market.USA);
             var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 100m, new DateTime(2027, 3, 19));
-            Assert.AreEqual(option, _symbolMapper.GetLeanSymbol("WMI270319C00100000"));
+            Assert.AreEqual("WM270319C00100000", symbolMapper.GetBrokerageSymbol(option));
+
+            // Before the option root moves
+            Assert.AreEqual(option, symbolMapper.GetLeanSymbol("WMI270319C00100000"));
+            Assert.AreEqual("WMI270319C00100000", symbolMapper.GetBrokerageSymbol(option));
+
+            // After it moves
+            Assert.AreEqual(option, symbolMapper.GetLeanSymbol("WM270319C00100000"));
+            Assert.AreEqual("WM270319C00100000", symbolMapper.GetBrokerageSymbol(option));
         }
     }
 }

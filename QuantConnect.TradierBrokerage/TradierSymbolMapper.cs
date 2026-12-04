@@ -53,6 +53,11 @@ namespace QuantConnect.Brokerages.Tradier
         private static readonly ConcurrentDictionary<string, string> _leanUnderlyingSymbol = [];
 
         /// <summary>
+        /// Tradier's symbol for each option it lists under a former ticker of the underlying
+        /// </summary>
+        private readonly ConcurrentDictionary<Symbol, string> _listedOptionSymbols = [];
+
+        /// <summary>
         /// Initializes a new instance of the TradierSymbolMapper class.
         /// </summary>
         /// <param name="getUnderlyingAssetFunction">Function to get underlying asset for a brokerage symbol.</param>
@@ -72,7 +77,7 @@ namespace QuantConnect.Brokerages.Tradier
             {
                 case SecurityType.Option:
                 case SecurityType.IndexOption:
-                    return GenerateOptionBrokerageSymbols(symbol);
+                    return _listedOptionSymbols.TryGetValue(symbol, out var listedSymbol) ? listedSymbol : GenerateOptionBrokerageSymbols(symbol);
                 
                 case SecurityType.Equity:
                 case SecurityType.Index:
@@ -139,13 +144,21 @@ namespace QuantConnect.Brokerages.Tradier
                         
                         var underlyingSymbol = Symbol.Create(originalUnderlying, SecurityType.Equity, Market.USA);
 
-                        // Keep a root of the option's own (SQQQ2 on SQQQ): the standard root names another contract.
-                        // A ticker the underlying had is still its standard root (TIO for TIOG, until the option root moves too)
-                        var mapFile = Composer.Instance.GetPart<IMapFileProvider>().Get(AuxiliaryDataKey.Create(underlyingSymbol)).ResolveMapFile(underlyingSymbol);
-                        var isStandardRoot = optionTicker == originalUnderlying.Replace(".", "") || mapFile.Any(row => row.MappedSymbol.Replace(".", "") == optionTicker);
-                        var targetOption = isStandardRoot ? null : optionTicker;
-                        return Symbol.CreateOption(underlyingSymbol, targetOption, Market.USA,
+                        var option = Symbol.CreateOption(underlyingSymbol, Market.USA,
                             securityType.DefaultOptionStyle(), right, strike, expiration);
+
+                        // After a rename the option root can stay a former ticker of the underlying for a while (TCBI on TXCP, OCC memo 60171):
+                        // keep sending the contract the symbol Tradier lists it under, until Tradier lists it under another
+                        var mapFile = Composer.Instance.GetPart<IMapFileProvider>().Get(AuxiliaryDataKey.Create(underlyingSymbol)).ResolveMapFile(underlyingSymbol);
+                        if (optionTicker != originalUnderlying.Replace(".", "") && mapFile.Any(row => row.MappedSymbol.Replace(".", "") == optionTicker))
+                        {
+                            _listedOptionSymbols[option] = brokerageSymbol;
+                        }
+                        else
+                        {
+                            _listedOptionSymbols.TryRemove(option, out _);
+                        }
+                        return option;
 
                     default:
                         throw new NotSupportedException($"{nameof(TradierSymbolMapper)}.{nameof(GetLeanSymbol)}: Unsupported security type for option symbol '{brokerageSymbol}'");

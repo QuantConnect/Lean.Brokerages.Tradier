@@ -1503,16 +1503,23 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             };
         }
 
-        // A rename between subscribing and unsubscribing changes the ticker an equity option maps to
+        // A rename between subscribing and unsubscribing changes the ticker an equity option maps to, and a reconnect
+        // subscribes it again under the new one
         [Test]
-        public void UnsubscribeRemovesTheTickerTheSymbolWasSubscribedUnder()
+        public void UnsubscribeRemovesEveryTickerTheSymbolWasSubscribedUnder()
         {
+            TestGlobals.Initialize();
             var brokerage = new TradierBrokerage();
-            SetPrivateField(typeof(TradierBrokerage), brokerage, "_symbolMapper", new TradierSymbolMapper(_ => null));
-            var option = Symbol.CreateOption(Symbols.AAPL, Market.USA, OptionStyle.American, OptionRight.Call, 150m, new DateTime(2027, 1, 15));
+            var symbolMapper = new TradierSymbolMapper(_ => "WM");
+            SetPrivateField(typeof(TradierBrokerage), brokerage, "_symbolMapper", symbolMapper);
+            var underlying = Symbol.Create("WM", SecurityType.Equity, Market.USA);
+            var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 100m, new DateTime(2027, 3, 19));
             var subscribedTickers = GetPrivateField<ConcurrentDictionary<string, Symbol>>(typeof(TradierBrokerage), brokerage, "_subscribedTickers");
-            subscribedTickers["OLDTICKER270115C00150000"] = option;
-            GetPrivateField<ConcurrentDictionary<Symbol, string>>(typeof(TradierBrokerage), brokerage, "_tickerBySymbol")[option] = "OLDTICKER270115C00150000";
+
+            InvokePrivate(brokerage, "Subscribe", new List<Symbol> { option });
+            symbolMapper.GetLeanSymbol("WMI270319C00100000");
+            InvokePrivate(brokerage, "Subscribe", new List<Symbol> { option });
+            CollectionAssert.AreEquivalent(new[] { "WM270319C00100000", "WMI270319C00100000" }, subscribedTickers.Keys);
 
             InvokePrivate(brokerage, "Unsubscribe", new List<Symbol> { option });
 
