@@ -14,6 +14,9 @@
 */
 
 using QuantConnect.Configuration;
+using QuantConnect.Data.Auxiliary;
+using QuantConnect.Interfaces;
+using QuantConnect.Util;
 using QuantConnect.Logging;
 using System;
 using System.Collections.Concurrent;
@@ -136,8 +139,11 @@ namespace QuantConnect.Brokerages.Tradier
                         
                         var underlyingSymbol = Symbol.Create(originalUnderlying, SecurityType.Equity, Market.USA);
 
-                        // Keep a root of the option's own (SQQQ2 on SQQQ): the standard root names another contract
-                        var targetOption = optionTicker == originalUnderlying.Replace(".", "") ? null : optionTicker;
+                        // Keep a root of the option's own (SQQQ2 on SQQQ): the standard root names another contract.
+                        // A ticker the underlying had is still its standard root (TIO for TIOG, until the option root moves too)
+                        var mapFile = Composer.Instance.GetPart<IMapFileProvider>().Get(AuxiliaryDataKey.Create(underlyingSymbol)).ResolveMapFile(underlyingSymbol);
+                        var isStandardRoot = optionTicker == originalUnderlying.Replace(".", "") || mapFile.Any(row => row.MappedSymbol.Replace(".", "") == optionTicker);
+                        var targetOption = isStandardRoot ? null : optionTicker;
                         return Symbol.CreateOption(underlyingSymbol, targetOption, Market.USA,
                             securityType.DefaultOptionStyle(), right, strike, expiration);
 
@@ -162,18 +168,29 @@ namespace QuantConnect.Brokerages.Tradier
         private static string GenerateOptionBrokerageSymbols(Symbol symbol)
         {
             // An option can trade under a root of its own (SPXW on SPX, SQQQ2 on SQQQ), which the option ticker carries.
-            // A standard equity option trades under the underlying's current ticker, not its first one (GOOGL's SID ticker is GOOG),
-            // which only an underlying with a mapped SID can resolve.
+            // A standard equity option trades under the underlying's current ticker
             var root = symbol.ID.Symbol;
-            if (symbol.SecurityType == SecurityType.Option && root == symbol.Underlying.ID.Symbol && symbol.Underlying.ID.Date != SecurityIdentifier.DefaultDate)
+            if (symbol.SecurityType == SecurityType.Option && root == symbol.Underlying.ID.Symbol)
             {
-                root = SecurityIdentifier.Ticker(symbol.Underlying, DateTime.UtcNow);
+                root = GetUnderlyingTicker(symbol);
             }
             return SymbolRepresentation.GenerateOptionTickerOSICompact(
                 root,
                 symbol.ID.OptionRight,
                 symbol.ID.StrikePrice,
                 symbol.ID.Date).Replace(" ", "").Replace(".", "");
+        }
+
+        /// <summary>
+        /// Gets the ticker an option's underlying trades under today, which is not its SID's first one after a rename (GOOGL's is GOOG)
+        /// </summary>
+        /// <param name="option">The option symbol</param>
+        /// <returns>The underlying's current ticker</returns>
+        internal static string GetUnderlyingTicker(Symbol option)
+        {
+            // Only an underlying with a mapped SID can resolve it
+            var underlying = option.Underlying;
+            return underlying.ID.Date != SecurityIdentifier.DefaultDate ? SecurityIdentifier.Ticker(underlying, DateTime.UtcNow) : underlying.Value;
         }
 
         /// <summary>

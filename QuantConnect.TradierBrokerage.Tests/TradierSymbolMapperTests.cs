@@ -70,6 +70,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             "GOOG270319C00290000" => "GOOG",
             "SQQQ2270115C00018000" => "SQQQ",
             "GOOGL1270319C00290000" => "GOOGL",
+            "WMI270319C00100000" => "WM",
             _ => throw new NotImplementedException($"{nameof(TradierSymbolMapperTests)}.{nameof(GetMockUnderlyingAsset)}: Add mapping for test brokerage symbol '{brokerageSymbol}'")
         };
 
@@ -125,6 +126,17 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             var leanSymbol = _symbolMapper.GetLeanSymbol(expectedBrokerSymbol);
             Assert.AreEqual(option, leanSymbol);
             Assert.AreEqual(underlyingTicker, leanSymbol.Underlying.Value);
+        }
+
+        // Tradier can name the underlying by its new ticker while the option root is still a former one (WMI on WM, before
+        // the root moves too): that's the standard contract, not one with a root of its own
+        [Test]
+        public void ImportsAFormerTickerOfTheUnderlyingAsTheStandardRoot()
+        {
+            TestGlobals.Initialize();
+            var underlying = Symbol.Create("WM", SecurityType.Equity, Market.USA);
+            var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 100m, new DateTime(2027, 3, 19));
+            Assert.AreEqual(option, _symbolMapper.GetLeanSymbol("WMI270319C00100000"));
         }
     }
 }

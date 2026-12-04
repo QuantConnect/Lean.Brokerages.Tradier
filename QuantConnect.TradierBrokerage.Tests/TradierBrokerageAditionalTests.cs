@@ -1512,10 +1512,31 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             var option = Symbol.CreateOption(Symbols.AAPL, Market.USA, OptionStyle.American, OptionRight.Call, 150m, new DateTime(2027, 1, 15));
             var subscribedTickers = GetPrivateField<ConcurrentDictionary<string, Symbol>>(typeof(TradierBrokerage), brokerage, "_subscribedTickers");
             subscribedTickers["OLDTICKER270115C00150000"] = option;
+            GetPrivateField<ConcurrentDictionary<Symbol, string>>(typeof(TradierBrokerage), brokerage, "_tickerBySymbol")[option] = "OLDTICKER270115C00150000";
 
             InvokePrivate(brokerage, "Unsubscribe", new List<Symbol> { option });
 
             CollectionAssert.IsEmpty(subscribedTickers);
+        }
+
+        // An order rebuilt from its SID, as Lean deserializes it, has the underlying's first ticker (GOOGL's is GOOG): Tradier needs
+        // the underlying the option symbol names, which an adjusted contract (SQQQ2) doesn't carry in its root
+        [TestCase("GOOGL", null, "GOOGL270319C00290000")]
+        [TestCase("SQQQ", "SQQQ2", "SQQQ2270319C00290000")]
+        public void PlaceOrderRequestNamesTheUnderlyingOfTheOptionSymbol(string underlyingTicker, string root, string expectedOptionSymbol)
+        {
+            TestGlobals.Initialize();
+            var underlying = Symbol.Create(underlyingTicker, SecurityType.Equity, Market.USA);
+            var created = Symbol.CreateOption(underlying, root, Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
+            var option = new Symbol(SecurityIdentifier.Parse(created.ID.ToString()), created.Value);
+            var order = new MarketOrder(option, 1, DateTime.UtcNow);
+
+            var requestType = typeof(TradierBrokerage).GetNestedType("TradierPlaceOrderRequest", BindingFlags.NonPublic);
+            var request = Activator.CreateInstance(requestType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+                [order, 1m, TradierOrderClass.Option, 0m, OrderType.Market, new TradierSymbolMapper(_ => null), null], null);
+
+            Assert.AreEqual(underlyingTicker, requestType.GetField("Symbol").GetValue(request));
+            Assert.AreEqual(expectedOptionSymbol, requestType.GetField("OptionSymbol").GetValue(request));
         }
 
         // Builds a brokerage with just the state the brokerage side order handling needs, skipping the heavy Initialize
