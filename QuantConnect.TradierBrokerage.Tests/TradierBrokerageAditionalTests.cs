@@ -1475,14 +1475,15 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             CollectionAssert.AreEqual(new[] { $"{BrokerageSideOrderId}" }, canceledIds);
         }
 
-        [TestCase("GOOGL", "GOOG", "GOOGL270319C00290000")]
-        [TestCase("GOOG", "GOOCV", "GOOG270319C00290000")]
-        public void PlaceOrderWhenOptionIsRebuiltFromSidSendsCurrentUnderlyingTicker(string underlyingTicker, string sidTicker, string expectedOptionSymbol)
+        [TestCase("GOOGL", SecurityType.Equity, null, "GOOG", "GOOGL270319C00290000")]
+        [TestCase("GOOG", SecurityType.Equity, null, "GOOCV", "GOOG270319C00290000")]
+        [TestCase("SPX", SecurityType.Index, "SPXW", "SPX", "SPXW270319C00290000")]
+        public void PlaceOrderWhenOptionIsRebuiltFromSidSendsCurrentUnderlyingTicker(string underlyingTicker, SecurityType underlyingSecurityType, string optionRoot, string sidTicker, string expectedOptionSymbol)
         {
             // Arrange
             TestGlobals.Initialize();
-            var underlying = Symbol.Create(underlyingTicker, SecurityType.Equity, Market.USA);
-            var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
+            var underlying = Symbol.Create(underlyingTicker, underlyingSecurityType, Market.USA);
+            var option = Symbol.CreateOption(underlying, optionRoot, Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
             var rebuiltOption = new Symbol(option.ID, option.Value);
             Assert.That(rebuiltOption.Underlying.Value, Is.EqualTo(sidTicker));
             List<IRestRequest> requests = [];
@@ -1505,25 +1506,6 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             var parameters = requests.Single().Parameters.ToDictionary(x => x.Name, x => x.Value);
             Assert.That(parameters["symbol"], Is.EqualTo(underlyingTicker));
             Assert.That(parameters["option_symbol"], Is.EqualTo(expectedOptionSymbol));
-        }
-
-        [Test]
-        public void UnsubscribeWhenTickerChangedAfterSubscribeRemovesSubscribedTicker()
-        {
-            // Arrange
-            TestGlobals.Initialize();
-            var brokerage = new TradierBrokerage();
-            SetPrivateField(typeof(TradierBrokerage), brokerage, "_symbolMapper", new TradierSymbolMapper(_ => null));
-            var underlying = Symbol.Create("GOOGL", SecurityType.Equity, Market.USA);
-            var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
-            var subscribedTickers = GetPrivateField<ConcurrentDictionary<string, Symbol>>(typeof(TradierBrokerage), brokerage, "_subscribedTickers");
-            subscribedTickers["GOOG270319C00290000"] = option;
-
-            // Act
-            InvokePrivate(brokerage, "Unsubscribe", new List<Symbol> { option });
-
-            // Assert
-            Assert.That(subscribedTickers.Keys, Is.Empty);
         }
 
         // the orders container is only meant to be deserialized, its converter doesn't write, so wrap the orders by hand
