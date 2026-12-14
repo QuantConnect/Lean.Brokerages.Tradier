@@ -80,5 +80,22 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         {
             Assert.AreEqual(expectedBrokerSymbol, _symbolMapper.GetBrokerageSymbol(leanSymbol));
         }
+
+        [TestCase("GOOGL", "GOOG", "GOOGL270319C00290000")]
+        [TestCase("GOOG", "GOOCV", "GOOG270319C00290000")]
+        public void GetBrokerageSymbolWhenUnderlyingTickerChangedReturnsCurrentTicker(string underlyingTicker, string sidTicker, string expectedBrokerageSymbol)
+        {
+            // Arrange
+            TestGlobals.Initialize();
+            var underlying = Symbol.Create(underlyingTicker, SecurityType.Equity, Market.USA);
+            var option = Symbol.CreateOption(underlying, Market.USA, SecurityType.Option.DefaultOptionStyle(), OptionRight.Call, 290m, new DateTime(2027, 3, 19));
+            Assert.That(option.ID.Symbol, Is.EqualTo(sidTicker));
+
+            // Act
+            var brokerageSymbol = _symbolMapper.GetBrokerageSymbol(option);
+
+            // Assert
+            Assert.That(brokerageSymbol, Is.EqualTo(expectedBrokerageSymbol));
+        }
     }
 }
