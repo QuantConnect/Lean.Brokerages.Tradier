@@ -73,7 +73,7 @@ namespace QuantConnect.Brokerages.Tradier
                 
                 case SecurityType.Equity:
                 case SecurityType.Index:
-                    return ToBrokerageTickerFormat(symbol.Value);
+                    return ToBrokerageTickerFormat(SecurityIdentifier.Ticker(symbol, DateTime.UtcNow));
                 
                 default:
                     throw new NotSupportedException($"{nameof(TradierSymbolMapper)}.{nameof(GetBrokerageSymbol)}: Unsupported security type: {symbol.SecurityType}");

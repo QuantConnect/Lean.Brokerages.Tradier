@@ -2289,7 +2289,7 @@ Interval	Data Available (Open)	Data Available (All)
                 if (TradierSymbolMapper.SupportedOptionTypes.Contains(order.SecurityType))
                 {
                     OptionSymbol = symbolMapper.GetBrokerageSymbol(order.Symbol);
-                    Symbol = order.Symbol.Underlying.Value;
+                    Symbol = symbolMapper.GetBrokerageSymbol(order.Symbol.Underlying);
                 }
                 else
                 {
