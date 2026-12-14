@@ -152,12 +152,13 @@ namespace QuantConnect.Brokerages.Tradier
             {
                 if (!symbol.IsCanonical())
                 {
-                    var ticker = _symbolMapper.GetBrokerageSymbol(symbol);
-                    if (_subscribedTickers.ContainsKey(ticker))
+                    foreach (var subscription in _subscribedTickers)
                     {
-                        Symbol removedSymbol;
-                        _subscribedTickers.TryRemove(ticker, out removedSymbol);
-                        symbolsRemoved = true;
+                        if (subscription.Value.Equals(symbol) && _subscribedTickers.TryRemove(subscription.Key, out _))
+                        {
+                            symbolsRemoved = true;
+                            break;
+                        }
                     }
                 }
             }

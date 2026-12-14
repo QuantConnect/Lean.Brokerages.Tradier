@@ -1507,6 +1507,25 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.That(parameters["option_symbol"], Is.EqualTo(expectedOptionSymbol));
         }
 
+        [Test]
+        public void UnsubscribeWhenTickerChangedAfterSubscribeRemovesSubscribedTicker()
+        {
+            // Arrange
+            TestGlobals.Initialize();
+            var brokerage = new TradierBrokerage();
+            SetPrivateField(typeof(TradierBrokerage), brokerage, "_symbolMapper", new TradierSymbolMapper(_ => null));
+            var underlying = Symbol.Create("GOOGL", SecurityType.Equity, Market.USA);
+            var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
+            var subscribedTickers = GetPrivateField<ConcurrentDictionary<string, Symbol>>(typeof(TradierBrokerage), brokerage, "_subscribedTickers");
+            subscribedTickers["GOOG270319C00290000"] = option;
+
+            // Act
+            InvokePrivate(brokerage, "Unsubscribe", new List<Symbol> { option });
+
+            // Assert
+            Assert.That(subscribedTickers.Keys, Is.Empty);
+        }
+
         // the orders container is only meant to be deserialized, its converter doesn't write, so wrap the orders by hand
         private static string SerializeOrders(params TradierOrder[] orders)
         {
