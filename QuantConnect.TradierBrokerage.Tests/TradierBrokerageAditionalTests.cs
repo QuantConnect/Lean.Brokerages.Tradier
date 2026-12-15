@@ -194,6 +194,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
 
         [TestCase("{\"fault\":{\"faultstring\":\"Invalid Access Token\",\"detail\":{\"errorcode\":\"keymanagement.service.invalid_access_token\"}}}", HttpStatusCode.Unauthorized)]
         [TestCase("{\"fault\":{\"faultstring\":\"Access Token expired\",\"detail\":{\"errorcode\":\"keymanagement.service.access_token_expired\"}}}", HttpStatusCode.InternalServerError)]
+        [TestCase("Unauthorized Account: VA00000000", HttpStatusCode.Unauthorized)]
         public void FailsFastOnAuthenticationFault(string faultBody, HttpStatusCode statusCode)
         {
             var errors = new List<BrokerageMessageEvent>();

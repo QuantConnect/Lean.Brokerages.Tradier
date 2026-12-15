@@ -210,21 +210,23 @@ namespace QuantConnect.Brokerages.Tradier
                         $"Error: {raw.ErrorMessage}. " +
                         $"Response: {raw.Content}");
 
+                    var description = raw.Content;
+
                     // fault errors, e.g. {"fault":{"faultstring":"Datastore Error","detail":{...}}}
                     if (raw.Content.Contains("\"fault\""))
                     {
                         var fault = JsonConvert.DeserializeObject<TradierFaultContainer>(raw.Content);
-                        var description = fault?.Fault?.Description ?? raw.Content;
+                        description = fault?.Fault?.Description ?? raw.Content;
+                    }
 
-                        // fail fast only on non-retryable authentication faults (e.g. "Invalid Access Token");
-                        // transient backend faults (e.g. "Datastore Error") fall through to the retry logic below
-                        if (raw.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
-                            || description.Contains("Access Token", StringComparison.OrdinalIgnoreCase))
-                        {
-                            OnMessage(new BrokerageMessageEvent(BrokerageMessageType.Error, "TradierFault", description));
+                    // fail fast only on non-retryable authentication faults (e.g. "Invalid Access Token");
+                    // transient backend faults (e.g. "Datastore Error") fall through to the retry logic below
+                    if (raw.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                        || description.Contains("Access Token", StringComparison.OrdinalIgnoreCase))
+                    {
+                        OnMessage(new BrokerageMessageEvent(BrokerageMessageType.Error, "TradierFault", description));
 
-                            return default(T);
-                        }
+                        return default(T);
                     }
 
                     // this happens when we try to cancel a filled or cancelled order
