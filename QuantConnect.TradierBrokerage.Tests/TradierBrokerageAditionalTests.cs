@@ -331,7 +331,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.AreEqual(100, cancels.Count(x => x.Result), "not every order was cancelled");
         }
 
-        [Explicit("Places and cancels 1 order in the Tradier sandbox")]
+        [Explicit("Places a buy order on the configured Tradier account and attempts to cancel it. Use paper mode to avoid real trades.")]
         [TestCase(SecurityType.Equity)]
         [TestCase(SecurityType.Option)]
         public void PlaceOrderWhenTickerHasShareClassSubmitsOrder(SecurityType securityType)
