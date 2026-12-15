@@ -1190,7 +1190,7 @@ Interval	Data Available (Open)	Data Available (All)
                 );
 
             // if no errors, add to our open orders collection
-            if (response != null && response.Errors.Errors.IsNullOrEmpty())
+            if (response != null && response.Errors.Errors.IsNullOrEmpty() && response.Order.Id != 0)
             {
                 Log.Trace($"TradierBrokerage.TradierPlaceOrder(): order submitted successfully: {response.Order.Id}");
 

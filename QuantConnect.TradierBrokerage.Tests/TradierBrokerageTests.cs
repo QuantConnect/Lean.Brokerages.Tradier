@@ -186,16 +186,16 @@ namespace QuantConnect.Tests.Brokerages.Tradier
 
             Brokerage.Message += messageHandler;
 
-            var symbol = Symbol.Create("XYZ", SecurityType.Equity, Market.USA);
+            var symbol = Symbol.Create("ZZZZZZ", SecurityType.Equity, Market.USA);
             var orderProperties = new OrderProperties();
             orderProperties.TimeInForce = TimeInForce.Day;
             PlaceOrderWaitForStatus(new MarketOrder(symbol, -1, DateTime.Now, properties: orderProperties), OrderStatus.Invalid, allowFailedSubmission: true);
 
             Brokerage.Message -= messageHandler;
 
-            // Raw response: "Order 1: Undefined symbol: XYZ."
+            // Raw response: {"order":{"id":0,"status":"ok","partner_id":"..."}}
 
-            Assert.AreEqual("Order 1: Undefined symbol: XYZ", message);
+            Assert.That(message, Does.StartWith("{\"order\":{\"id\":0,\"status\":\"ok\""));
         }
 
         [Test]
