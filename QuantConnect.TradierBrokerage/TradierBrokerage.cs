@@ -931,7 +931,8 @@ Interval	Data Available (Open)	Data Available (All)
 
             // before doing anything, verify only one outstanding order per symbol
             var orderClass = ConvertSecurityType(order.SecurityType);
-            var cachedOpenOrder = _cachedOpenOrdersByTradierOrderID.Values.FirstOrDefault(x => x.IsActiveFor(orderClass, order.Symbol.Value));
+            var ticker = _symbolMapper.GetBrokerageSymbol(order.Symbol);
+            var cachedOpenOrder = _cachedOpenOrdersByTradierOrderID.Values.FirstOrDefault(x => x.IsActiveFor(orderClass, ticker));
             if (cachedOpenOrder != null)
             {
                 var qcOrder = _orderProvider.GetOrdersByBrokerageId(cachedOpenOrder.Order.Id)?.SingleOrDefault();
@@ -2290,11 +2291,11 @@ Interval	Data Available (Open)	Data Available (All)
                 if (TradierSymbolMapper.SupportedOptionTypes.Contains(order.SecurityType))
                 {
                     OptionSymbol = symbolMapper.GetBrokerageSymbol(order.Symbol);
-                    Symbol = SecurityIdentifier.Ticker(order.Symbol.Underlying, DateTime.UtcNow);
+                    Symbol = symbolMapper.GetBrokerageSymbol(order.Symbol.Underlying);
                 }
                 else
                 {
-                    Symbol = order.Symbol.Value;
+                    Symbol = symbolMapper.GetBrokerageSymbol(order.Symbol);
                 }
 
                 Direction = ConvertDirection(order.Direction, order.SecurityType, holdingQuantity);
