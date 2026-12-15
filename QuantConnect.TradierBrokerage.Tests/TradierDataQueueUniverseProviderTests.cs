@@ -43,6 +43,8 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     new TestCaseData(Symbol.CreateCanonicalOption(Symbols.SPX, "SPXW", Market.USA, "?SPXW")),
                     new TestCaseData(Symbol.Create("XSP", SecurityType.IndexOption, Market.USA)),
                     new TestCaseData(Symbol.CreateCanonicalOption(Symbol.Create("BRK.B", SecurityType.Equity, Market.USA))),
+                    new TestCaseData(Symbol.Create("RUT", SecurityType.IndexOption, Market.USA)).SetDescription("RUT has a second root, RUTW"),
+                    new TestCaseData(Symbol.Create("SQQQ", SecurityType.Option, Market.USA)).SetDescription("SQQQ has adjusted roots, SQQQ1 and SQQQ2"),
                 ];
             }
         }
