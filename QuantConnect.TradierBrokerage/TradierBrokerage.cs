@@ -771,16 +771,17 @@ Interval	Data Available (Open)	Data Available (All)
         }
 
         /// <summary>
-        /// Get all options symbols for the given underlying.
+        /// Get the options symbols of one option root of the given underlying.
         /// </summary>
         /// <param name="underlying">Underlying symbol of the chain</param>
+        /// <param name="root">Option root of the chain, an underlying can have several (SPX: SPX and SPXW)</param>
         /// <returns>Options lookup results</returns>
-        private TradierOptionsLookupResult GetOptionsLookup(string underlying)
+        private TradierOptionsLookupResult GetOptionsLookup(string underlying, string root)
         {
             var request = new RestRequest("markets/options/lookup", Method.GET);
             request.AddParameter("underlying", underlying, ParameterType.QueryString);
             var optionsContainer = Execute<List<TradierOptionsLookupResult>>(request, TradierApiRequestType.Data, "symbols");
-            return optionsContainer != null ? optionsContainer.FirstOrDefault() : new TradierOptionsLookupResult();
+            return optionsContainer != null ? optionsContainer.FirstOrDefault(x => string.Equals(x.RootSymbol, root)) : new TradierOptionsLookupResult();
         }
 
         /// <summary>

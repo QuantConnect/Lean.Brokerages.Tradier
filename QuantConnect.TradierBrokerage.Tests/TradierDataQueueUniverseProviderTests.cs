@@ -72,6 +72,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.True(contracts.Any());
             Assert.Greater(contracts.Count, 0);
             Assert.That(contracts.Distinct().ToList().Count, Is.EqualTo(contracts.Count));
+            Assert.That(contracts.Select(x => x.ID.Symbol).Distinct(), Is.EqualTo(new[] { symbol.ID.Symbol }));
         }
         [Test, TestCaseSource(nameof(UnsupportedParameters))]
         public void LookUpSymbolsForUnsupportedSecurityTypeReturnsEmpty(Symbol symbol)

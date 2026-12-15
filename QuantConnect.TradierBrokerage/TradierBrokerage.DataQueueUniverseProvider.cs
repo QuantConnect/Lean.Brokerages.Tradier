@@ -51,7 +51,8 @@ namespace QuantConnect.Brokerages.Tradier
             var brokerageLookupName = _symbolMapper.GetBrokerageSymbol(Symbol.Create(lookupName, (SecurityType)underlyingSecurityType, symbol.ID.Market));
             
             // Use Tradier's options lookup API endpoint to get options symbols
-            var optionsLookupResult = GetOptionsLookup(brokerageLookupName);
+            var root = symbol.SecurityType == SecurityType.IndexOption ? symbol.ID.Symbol : brokerageLookupName.Replace("/", string.Empty);
+            var optionsLookupResult = GetOptionsLookup(brokerageLookupName, root);
             
             // Convert Tradier options symbols to Lean symbols
             if (optionsLookupResult?.Options != null)
