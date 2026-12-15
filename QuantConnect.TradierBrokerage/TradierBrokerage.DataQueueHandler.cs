@@ -24,9 +24,7 @@ using QuantConnect.Packets;
 using QuantConnect.Util;
 using RestSharp;
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace QuantConnect.Brokerages.Tradier
 {
@@ -42,7 +40,7 @@ namespace QuantConnect.Brokerages.Tradier
         private object _streamSessionLock = new();
         private TradierStreamSession _streamSession;
 
-        private readonly ConcurrentDictionary<string, Symbol> _subscribedTickers = new ConcurrentDictionary<string, Symbol>();
+        private SubscribedTickerMap _subscribedTickers;
 
         /// <summary>
         /// Sets the job we're subscribing for
@@ -125,14 +123,9 @@ namespace QuantConnect.Brokerages.Tradier
 
             foreach (var symbol in symbols)
             {
-                if (!symbol.IsCanonical())
+                if (_subscribedTickers.TryAdd(symbol))
                 {
-                    var ticker = _symbolMapper.GetBrokerageSymbol(symbol);
-                    if (!_subscribedTickers.ContainsKey(ticker))
-                    {
-                        _subscribedTickers.TryAdd(ticker, symbol);
-                        symbolsAdded = true;
-                    }
+                    symbolsAdded = true;
                 }
             }
 
@@ -150,15 +143,9 @@ namespace QuantConnect.Brokerages.Tradier
 
             foreach (var symbol in symbols)
             {
-                if (!symbol.IsCanonical())
+                if (_subscribedTickers.TryRemove(symbol))
                 {
-                    var ticker = _symbolMapper.GetBrokerageSymbol(symbol);
-                    if (_subscribedTickers.ContainsKey(ticker))
-                    {
-                        Symbol removedSymbol;
-                        _subscribedTickers.TryRemove(ticker, out removedSymbol);
-                        symbolsRemoved = true;
-                    }
+                    symbolsRemoved = true;
                 }
             }
 
@@ -172,7 +159,7 @@ namespace QuantConnect.Brokerages.Tradier
 
         private void SendSubscribeMessage()
         {
-            var tickers = _subscribedTickers.Keys.ToList();
+            var tickers = _subscribedTickers.GetTickers();
             if (tickers.Count == 0)
             {
                 // Tradier expects at least one symbol
@@ -225,8 +212,7 @@ namespace QuantConnect.Brokerages.Tradier
         /// <returns>LEAN Tick object</returns>
         private Tick CreateTick(TradierStreamData tsd)
         {
-            Symbol symbol;
-            if (!_subscribedTickers.TryGetValue(tsd.Symbol, out symbol))
+            if (!_subscribedTickers.TryGetLeanSymbol(tsd.Symbol, out var symbol))
             {
                 // Not subscribed to this symbol.
                 return null;

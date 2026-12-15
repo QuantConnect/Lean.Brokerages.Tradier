@@ -2161,6 +2161,7 @@ Interval	Data Available (Open)	Data Available (All)
             
             // Initialize the symbol mapper with the GetUnderlyingAssetByBrokerageSymbol function
             _symbolMapper = new TradierSymbolMapper(GetUnderlyingAssetByBrokerageSymbol);
+            _subscribedTickers = new SubscribedTickerMap(_symbolMapper);
 
             _subscribeThead = new Thread(() =>
             {
@@ -2289,7 +2290,7 @@ Interval	Data Available (Open)	Data Available (All)
                 if (TradierSymbolMapper.SupportedOptionTypes.Contains(order.SecurityType))
                 {
                     OptionSymbol = symbolMapper.GetBrokerageSymbol(order.Symbol);
-                    Symbol = order.Symbol.Underlying.Value;
+                    Symbol = SecurityIdentifier.Ticker(order.Symbol.Underlying, DateTime.UtcNow);
                 }
                 else
                 {

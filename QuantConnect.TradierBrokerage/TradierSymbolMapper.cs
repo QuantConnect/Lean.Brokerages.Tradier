@@ -159,8 +159,11 @@ namespace QuantConnect.Brokerages.Tradier
         /// <returns>The brokerage symbol for the option.</returns>
         private static string GenerateOptionBrokerageSymbols(Symbol symbol)
         {
+            var root = symbol.SecurityType == SecurityType.IndexOption
+                ? symbol.ID.Symbol
+                : SecurityIdentifier.Ticker(symbol.Underlying, DateTime.UtcNow);
             return SymbolRepresentation.GenerateOptionTickerOSICompact(
-                symbol.ID.Symbol,
+                root,
                 symbol.ID.OptionRight,
                 symbol.ID.StrikePrice,
                 symbol.ID.Date).Replace(" ", "").Replace(".", "");

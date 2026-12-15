@@ -1475,6 +1475,39 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             CollectionAssert.AreEqual(new[] { $"{BrokerageSideOrderId}" }, canceledIds);
         }
 
+        [TestCase("GOOGL", SecurityType.Equity, null, "GOOG", "GOOGL270319C00290000")]
+        [TestCase("GOOG", SecurityType.Equity, null, "GOOCV", "GOOG270319C00290000")]
+        [TestCase("SPX", SecurityType.Index, "SPXW", "SPX", "SPXW270319C00290000")]
+        public void PlaceOrderWhenOptionIsRebuiltFromSidSendsCurrentUnderlyingTicker(string underlyingTicker, SecurityType underlyingSecurityType, string optionRoot, string sidTicker, string expectedOptionSymbol)
+        {
+            // Arrange
+            TestGlobals.Initialize();
+            var underlying = Symbol.Create(underlyingTicker, underlyingSecurityType, Market.USA);
+            var option = Symbol.CreateOption(underlying, optionRoot, Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
+            var rebuiltOption = new Symbol(option.ID, option.Value);
+            Assert.That(rebuiltOption.Underlying.Value, Is.EqualTo(sidTicker));
+            List<IRestRequest> requests = [];
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.POST)))
+                .Returns<IRestRequest>(request =>
+                {
+                    requests.Add(request);
+                    return CreateResponse("{\"order\":{\"id\":1237,\"status\":\"ok\"}}");
+                });
+            var orderProvider = new OrderProvider();
+            var brokerage = CreateBrokerageWithOrderTracking(orderProvider, restClient.Object);
+            var order = new LimitOrder(rebuiltOption, 1m, 26.75m, DateTime.UtcNow);
+            orderProvider.Add(order);
+
+            // Act
+            brokerage.PlaceOrder(order);
+
+            // Assert
+            var parameters = requests.Single().Parameters.ToDictionary(x => x.Name, x => x.Value);
+            Assert.That(parameters["symbol"], Is.EqualTo(underlyingTicker));
+            Assert.That(parameters["option_symbol"], Is.EqualTo(expectedOptionSymbol));
+        }
+
         // the orders container is only meant to be deserialized, its converter doesn't write, so wrap the orders by hand
         private static string SerializeOrders(params TradierOrder[] orders)
         {
