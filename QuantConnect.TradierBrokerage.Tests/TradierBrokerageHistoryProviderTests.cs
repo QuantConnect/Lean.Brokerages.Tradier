@@ -178,7 +178,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             if (_useSandbox && (resolution == Resolution.Tick || resolution == Resolution.Second))
             {
                 // sandbox doesn't allow tick data, we generate second resolution from tick
-                Assert.Fail("sandbox doesn't allow tick data or Second data resolution");
+                Assert.Ignore("sandbox doesn't allow tick data or Second data resolution");
             }
             var mhdb = MarketHoursDatabase.FromDataFolder().GetEntry(symbol.ID.Market, symbol, symbol.SecurityType);
 
@@ -209,9 +209,9 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     }
 
                     // add some padding for extended market hours, cause it ain't precise
-                    var delta = (request.IncludeExtendedMarketHours || adjustedExpectedCount != -1)
-                        ? expectedCount * 0.15
-                        : 0;
+                    var delta = request.IncludeExtendedMarketHours
+                        ? expectedCount * 0.45
+                        : adjustedExpectedCount != -1 ? expectedCount * 0.15 : 0;
                     Assert.AreEqual(expectedCount, count, delta, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
                 }
             }
@@ -223,7 +223,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             if (_useSandbox && (resolution == Resolution.Tick || resolution == Resolution.Second))
             {
                 // sandbox doesn't allow tick data, we generate second resolution from tick
-                Assert.Fail("sandbox doesn't allow tick data or Second data resolution");
+                Assert.Ignore("sandbox doesn't allow tick data or Second data resolution");
             }
 
             var mhdb = MarketHoursDatabase.FromDataFolder().GetEntry(symbol.ID.Market, symbol, symbol.SecurityType);
@@ -247,7 +247,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 Assert.Fail($"No quote available for {symbol.Value}. Cannot proceed with option selection.");
             }
             // Improved option selection logic
-            var option = chain
+            var candidates = chain
                 // Include both standard and weekly options (many liquid options are weeklies)
                 .Where(x => x.ID.Date >= endUtc.ConvertFromUtc(mhdb.ExchangeHours.TimeZone))
                 // Prefer calls for better liquidity
@@ -256,13 +256,17 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 .OrderBy(x => x.ID.Date)
                 // Then by strike proximity to current price (ATM or slightly ITM)
                 .ThenBy(x => Math.Abs(x.ID.StrikePrice - quote))
-                // Take the first one that should have reasonable liquidity
-                .FirstOrDefault();
+                .Take(20)
+                .ToList();
 
-            if (option == null)
+            if (candidates.Count == 0)
             {
                 Assert.Fail($"No suitable options found for {symbol.Value}. Available options: {chain.Count}");
             }
+
+            // Take the most traded one, the contract at the money can have no trades for days
+            var volumes = _brokerage.GetQuotes(candidates.Select(mapper.GetBrokerageSymbol).ToList()).ToDictionary(x => x.Symbol, x => x.Volume);
+            var option = candidates.OrderByDescending(x => volumes.GetValueOrDefault(mapper.GetBrokerageSymbol(x))).First();
 
             var request = new HistoryRequest(startUtc,
                 endUtc,

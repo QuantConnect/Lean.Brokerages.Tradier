@@ -99,7 +99,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         }
 
         [TestCase("VXX190517P00016000", true)]
-        [TestCase("AAPL240607C00100000", false)]
+        [TestCase("AAPL", false)]
         public void GetQuotesDoesNotReturnNull(string contract, bool isEmpty)
         {
             var tradier = (TradierBrokerage) Brokerage;
@@ -163,18 +163,16 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         public void RejectedOrderForInsufficientBuyingPower()
         {
             var message = string.Empty;
-            EventHandler<BrokerageMessageEvent> messageHandler = (s, e) => { message = e.Message; };
+            EventHandler<List<OrderEvent>> orderEventHandler = (s, e) => { message = e[0].Message; };
 
-            Brokerage.Message += messageHandler;
+            Brokerage.OrdersStatusChanged += orderEventHandler;
 
             var symbol = Symbol.Create("SPY", SecurityType.Equity, Market.USA);
             PlaceOrderWaitForStatus(new MarketOrder(symbol, 1000000, DateTime.Now), OrderStatus.Invalid, allowFailedSubmission: true);
 
-            Brokerage.Message -= messageHandler;
+            Brokerage.OrdersStatusChanged -= orderEventHandler;
 
-            // Raw response: {"errors":{"error":["Backoffice rejected override of the order.","DayTradingBuyingPowerExceeded"]}}
-
-            Assert.That(message.Contains("Backoffice rejected override of the order", StringComparison.InvariantCulture));
+            Assert.AreEqual("Insufficient available funds.", message);
         }
 
         [Test]
