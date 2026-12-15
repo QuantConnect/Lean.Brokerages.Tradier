@@ -1584,6 +1584,41 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.That(parameters["symbol"], Is.EqualTo(expectedSymbol));
         }
 
+        [TestCase("BRK.B")]
+        [TestCase("SPY")]
+        public void PlaceOrderWhenSymbolHasWorkingOrderCancelsIt(string ticker)
+        {
+            // Arrange
+            TestGlobals.Initialize();
+            List<string> canceledIds = [];
+            var placedOrderIds = new Queue<long>([1235, 1236]);
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.DELETE)))
+                .Returns<IRestRequest>(request =>
+                {
+                    var id = request.Resource.Split('/').Last();
+                    canceledIds.Add(id);
+                    return CreateResponse($"{{\"order\":{{\"id\":{id},\"status\":\"ok\"}}}}");
+                });
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.POST)))
+                .Returns(() => CreateResponse($"{{\"order\":{{\"id\":{placedOrderIds.Dequeue()},\"status\":\"ok\"}}}}"));
+            var orderProvider = new OrderProvider();
+            var brokerage = CreateBrokerageWithOrderTracking(orderProvider, restClient.Object);
+            var symbol = Symbol.Create(ticker, SecurityType.Equity, Market.USA);
+            var workingOrder = new LimitOrder(symbol, 1m, 26.75m, DateTime.UtcNow);
+            orderProvider.Add(workingOrder);
+            brokerage.PlaceOrder(workingOrder);
+            workingOrder.Status = OrderStatus.Submitted;
+            var order = new LimitOrder(symbol, 1m, 26.75m, DateTime.UtcNow);
+            orderProvider.Add(order);
+
+            // Act
+            brokerage.PlaceOrder(order);
+
+            // Assert
+            Assert.That(canceledIds, Is.EqualTo(new[] { "1235" }));
+        }
+
         // the orders container is only meant to be deserialized, its converter doesn't write, so wrap the orders by hand
         private static string SerializeOrders(params TradierOrder[] orders)
         {
