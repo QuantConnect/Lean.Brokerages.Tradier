@@ -781,7 +781,18 @@ Interval	Data Available (Open)	Data Available (All)
             var request = new RestRequest("markets/options/lookup", Method.GET);
             request.AddParameter("underlying", underlying, ParameterType.QueryString);
             var optionsContainer = Execute<List<TradierOptionsLookupResult>>(request, TradierApiRequestType.Data, "symbols");
-            return optionsContainer != null ? optionsContainer.FirstOrDefault(x => string.Equals(x.RootSymbol, root)) : new TradierOptionsLookupResult();
+            if (optionsContainer != null)
+            {
+                foreach (var optionsLookup in optionsContainer)
+                {
+                    if (string.Equals(optionsLookup.RootSymbol, root))
+                    {
+                        return optionsLookup;
+                    }
+                }
+            }
+
+            return new TradierOptionsLookupResult();
         }
 
         /// <summary>
