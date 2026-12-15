@@ -331,6 +331,54 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.AreEqual(100, cancels.Count(x => x.Result), "not every order was cancelled");
         }
 
+        [Explicit("Places and cancels 1 order in the Tradier sandbox")]
+        [TestCase(SecurityType.Equity)]
+        [TestCase(SecurityType.Option)]
+        public void PlaceOrderWhenTickerHasShareClassSubmitsOrder(SecurityType securityType)
+        {
+            // Arrange
+            var orderProvider = new OrderProvider();
+            var securityProvider = new SecurityProvider();
+            using var brokerage = CreateLiveBrokerage(orderProvider, securityProvider);
+            List<BrokerageMessageEvent> messages = [];
+            brokerage.Message += (_, e) => messages.Add(e);
+            using var invalidEvent = new ManualResetEvent(false);
+            brokerage.OrdersStatusChanged += (_, events) =>
+            {
+                if (events.Any(x => x.Status == OrderStatus.Invalid))
+                {
+                    invalidEvent.Set();
+                }
+            };
+            var symbol = Symbol.Create("BRK.B", SecurityType.Equity, Market.USA);
+            var underlyingPrice = brokerage.GetQuotes(["BRK/B"]).Single().Last;
+            var limitPrice = Math.Round(underlyingPrice / 2, 2);
+            if (securityType == SecurityType.Option)
+            {
+                symbol = brokerage.LookupSymbols(Symbol.CreateCanonicalOption(symbol), false)
+                    .Where(x => x.ID.OptionRight == OptionRight.Call && x.ID.Date > DateTime.UtcNow.AddDays(30))
+                    .OrderBy(x => x.ID.Date)
+                    .ThenBy(x => Math.Abs(x.ID.StrikePrice - underlyingPrice))
+                    .First();
+                limitPrice = 0.05m;
+            }
+            var order = new LimitOrder(symbol, 1, limitPrice, DateTime.UtcNow, properties: new OrderProperties { TimeInForce = TimeInForce.Day });
+            orderProvider.Add(order);
+            securityProvider.GetSecurity(order.Symbol);
+
+            // Act
+            var isPlaced = brokerage.PlaceOrder(order);
+
+            // Assert
+            Assert.That(isPlaced, Is.True, string.Join(" | ", messages.Select(x => x.Message)));
+            Assert.That(invalidEvent.WaitOne(TimeSpan.FromSeconds(5)), Is.False, "Tradier rejected the order: " + string.Join(" | ", messages.Select(x => x.Message)));
+            var tradierOrder = brokerage.GetOrder(Parse.Long(order.BrokerId.Single()));
+            Log.Trace($"PlaceOrderWhenTickerHasShareClassSubmitsOrder(): Tradier lists {order.Symbol.Value} as {tradierOrder.Status} with symbol {tradierOrder.Symbol}");
+            var openOrder = brokerage.GetOpenOrders().SingleOrDefault(x => x.BrokerId.SequenceEqual(order.BrokerId));
+            Assert.That(openOrder?.Symbol, Is.EqualTo(symbol));
+            Assert.That(brokerage.CancelOrder(order), Is.True, string.Join(" | ", messages.Select(x => x.Message)));
+        }
+
         [TestCase("<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>", true)]
         [TestCase("<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body></body></html>", true)]
         [TestCase("An error occurred while communicating with the backend.", false)]
@@ -1475,10 +1523,11 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             CollectionAssert.AreEqual(new[] { $"{BrokerageSideOrderId}" }, canceledIds);
         }
 
-        [TestCase("GOOGL", SecurityType.Equity, null, "GOOG", "GOOGL270319C00290000")]
-        [TestCase("GOOG", SecurityType.Equity, null, "GOOCV", "GOOG270319C00290000")]
-        [TestCase("SPX", SecurityType.Index, "SPXW", "SPX", "SPXW270319C00290000")]
-        public void PlaceOrderWhenOptionIsRebuiltFromSidSendsCurrentUnderlyingTicker(string underlyingTicker, SecurityType underlyingSecurityType, string optionRoot, string sidTicker, string expectedOptionSymbol)
+        [TestCase("GOOGL", SecurityType.Equity, null, "GOOG", "GOOGL", "GOOGL270319C00290000")]
+        [TestCase("GOOG", SecurityType.Equity, null, "GOOCV", "GOOG", "GOOG270319C00290000")]
+        [TestCase("SPX", SecurityType.Index, "SPXW", "SPX", "SPX", "SPXW270319C00290000")]
+        [TestCase("BRK.B", SecurityType.Equity, null, "BRK.B", "BRK/B", "BRKB270319C00290000")]
+        public void PlaceOrderWhenOptionIsRebuiltFromSidSendsCurrentUnderlyingTicker(string underlyingTicker, SecurityType underlyingSecurityType, string optionRoot, string sidTicker, string expectedSymbol, string expectedOptionSymbol)
         {
             // Arrange
             TestGlobals.Initialize();
@@ -1504,8 +1553,35 @@ namespace QuantConnect.Tests.Brokerages.Tradier
 
             // Assert
             var parameters = requests.Single().Parameters.ToDictionary(x => x.Name, x => x.Value);
-            Assert.That(parameters["symbol"], Is.EqualTo(underlyingTicker));
+            Assert.That(parameters["symbol"], Is.EqualTo(expectedSymbol));
             Assert.That(parameters["option_symbol"], Is.EqualTo(expectedOptionSymbol));
+        }
+
+        [TestCase("BRK.B", "BRK/B")]
+        [TestCase("SPY", "SPY")]
+        public void PlaceOrderWhenSymbolIsEquitySendsBrokerageTicker(string ticker, string expectedSymbol)
+        {
+            // Arrange
+            TestGlobals.Initialize();
+            List<IRestRequest> requests = [];
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.POST)))
+                .Returns<IRestRequest>(request =>
+                {
+                    requests.Add(request);
+                    return CreateResponse("{\"order\":{\"id\":1237,\"status\":\"ok\"}}");
+                });
+            var orderProvider = new OrderProvider();
+            var brokerage = CreateBrokerageWithOrderTracking(orderProvider, restClient.Object);
+            var order = new LimitOrder(Symbol.Create(ticker, SecurityType.Equity, Market.USA), 1m, 26.75m, DateTime.UtcNow);
+            orderProvider.Add(order);
+
+            // Act
+            brokerage.PlaceOrder(order);
+
+            // Assert
+            var parameters = requests.Single().Parameters.ToDictionary(x => x.Name, x => x.Value);
+            Assert.That(parameters["symbol"], Is.EqualTo(expectedSymbol));
         }
 
         // the orders container is only meant to be deserialized, its converter doesn't write, so wrap the orders by hand

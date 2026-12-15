@@ -2290,11 +2290,11 @@ Interval	Data Available (Open)	Data Available (All)
                 if (TradierSymbolMapper.SupportedOptionTypes.Contains(order.SecurityType))
                 {
                     OptionSymbol = symbolMapper.GetBrokerageSymbol(order.Symbol);
-                    Symbol = SecurityIdentifier.Ticker(order.Symbol.Underlying, DateTime.UtcNow);
+                    Symbol = symbolMapper.GetBrokerageSymbol(order.Symbol.Underlying);
                 }
                 else
                 {
-                    Symbol = order.Symbol.Value;
+                    Symbol = symbolMapper.GetBrokerageSymbol(order.Symbol);
                 }
 
                 Direction = ConvertDirection(order.Direction, order.SecurityType, holdingQuantity);
