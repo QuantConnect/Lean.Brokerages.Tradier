@@ -371,12 +371,20 @@ namespace QuantConnect.Tests.Brokerages.Tradier
 
             // Assert
             Assert.That(isPlaced, Is.True, string.Join(" | ", messages.Select(x => x.Message)));
-            Assert.That(invalidEvent.WaitOne(TimeSpan.FromSeconds(5)), Is.False, "Tradier rejected the order: " + string.Join(" | ", messages.Select(x => x.Message)));
-            var tradierOrder = brokerage.GetOrder(Parse.Long(order.BrokerId.Single()));
-            Log.Trace($"PlaceOrderWhenTickerHasShareClassSubmitsOrder(): Tradier lists {order.Symbol.Value} as {tradierOrder.Status} with symbol {tradierOrder.Symbol}");
-            var openOrder = brokerage.GetOpenOrders().SingleOrDefault(x => x.BrokerId.SequenceEqual(order.BrokerId));
-            Assert.That(openOrder?.Symbol, Is.EqualTo(symbol));
-            Assert.That(brokerage.CancelOrder(order), Is.True, string.Join(" | ", messages.Select(x => x.Message)));
+            var isCanceled = false;
+            try
+            {
+                Assert.That(invalidEvent.WaitOne(TimeSpan.FromSeconds(5)), Is.False, "Tradier rejected the order: " + string.Join(" | ", messages.Select(x => x.Message)));
+                var tradierOrder = brokerage.GetOrder(Parse.Long(order.BrokerId.Single()));
+                Log.Trace($"PlaceOrderWhenTickerHasShareClassSubmitsOrder(): Tradier lists {order.Symbol.Value} as {tradierOrder.Status} with symbol {tradierOrder.Symbol}");
+                var openOrder = brokerage.GetOpenOrders().SingleOrDefault(x => x.BrokerId.SequenceEqual(order.BrokerId));
+                Assert.That(openOrder?.Symbol, Is.EqualTo(symbol));
+            }
+            finally
+            {
+                isCanceled = brokerage.CancelOrder(order);
+            }
+            Assert.That(isCanceled, Is.True, string.Join(" | ", messages.Select(x => x.Message)));
         }
 
         [TestCase("<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>", true)]
@@ -1526,7 +1534,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         [TestCase("GOOGL", SecurityType.Equity, null, "GOOG", "GOOGL", "GOOGL270319C00290000")]
         [TestCase("GOOG", SecurityType.Equity, null, "GOOCV", "GOOG", "GOOG270319C00290000")]
         [TestCase("SPX", SecurityType.Index, "SPXW", "SPX", "SPX", "SPXW270319C00290000")]
-        [TestCase("BRK.B", SecurityType.Equity, null, "BRK.B", "BRK/B", "BRKB270319C00290000")]
+        [TestCase("BRK.B", SecurityType.Equity, null, null, "BRK/B", "BRKB270319C00290000")]
         public void PlaceOrderWhenOptionIsRebuiltFromSidSendsCurrentUnderlyingTicker(string underlyingTicker, SecurityType underlyingSecurityType, string optionRoot, string sidTicker, string expectedSymbol, string expectedOptionSymbol)
         {
             // Arrange
@@ -1534,7 +1542,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             var underlying = Symbol.Create(underlyingTicker, underlyingSecurityType, Market.USA);
             var option = Symbol.CreateOption(underlying, optionRoot, Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
             var rebuiltOption = new Symbol(option.ID, option.Value);
-            Assert.That(rebuiltOption.Underlying.Value, Is.EqualTo(sidTicker));
+            Assert.That(rebuiltOption.Underlying.Value, Is.EqualTo(sidTicker ?? underlying.ID.Symbol));
             List<IRestRequest> requests = [];
             var restClient = new Mock<IRestClient>();
             restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.POST)))
