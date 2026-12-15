@@ -679,9 +679,10 @@ Interval	Data Available (Open)	Data Available (All)
             }
 
             var ticker = _symbolMapper.GetBrokerageSymbol(historyRequest.Symbol);
+            var exchangeTz = historyRequest.ExchangeHours.TimeZone;
             do
             {
-                if (historyRequest.ExchangeHours.IsOpen(requestStart, requestEnd, historyRequest.IncludeExtendedMarketHours))
+                if (historyRequest.ExchangeHours.IsOpen(requestStart.ConvertTo(TimeZones.NewYork, exchangeTz), requestEnd.ConvertTo(TimeZones.NewYork, exchangeTz), historyRequest.IncludeExtendedMarketHours))
                 {
                     var request = new RestRequest("markets/timesales", Method.GET);
                     request.AddParameter("symbol", ticker, ParameterType.QueryString);

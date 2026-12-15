@@ -157,7 +157,7 @@ namespace QuantConnect.Brokerages.Tradier
             var requestedBarSpan = request.Resolution.ToTimeSpan();
             var history = GetTimeSeries(request, start, end, TradierTimeSeriesIntervals.OneMinute);
 
-            return history.Select(bar => new TradeBar(bar.Time, symbol, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume, requestedBarSpan));
+            return history.Select(bar => new TradeBar(bar.Time.ConvertTo(TimeZones.NewYork, exchangeTz), symbol, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume, requestedBarSpan));
         }
 
         private IEnumerable<BaseData> GetHistoryHour(HistoryRequest request, DateTime start, DateTime end)
@@ -168,7 +168,7 @@ namespace QuantConnect.Brokerages.Tradier
             var history = GetTimeSeries(request, start, end, TradierTimeSeriesIntervals.FifteenMinutes);
 
             var tradierBarSpan = TimeSpan.FromMinutes(15);
-            var result = history.Select(bar => new TradeBar(bar.Time, symbol, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume, tradierBarSpan));
+            var result = history.Select(bar => new TradeBar(bar.Time.ConvertTo(TimeZones.NewYork, exchangeTz), symbol, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume, tradierBarSpan));
 
             // aggregate 15 minute bars into hourly bars
             return LeanData.AggregateTradeBars(result, symbol, requestedBarSpan);
