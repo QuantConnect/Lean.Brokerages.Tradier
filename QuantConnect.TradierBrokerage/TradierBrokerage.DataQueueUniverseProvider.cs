@@ -36,10 +36,14 @@ namespace QuantConnect.Brokerages.Tradier
         /// <returns>Enumerable of Symbols, that are associated with the provided Symbol</returns>
         public IEnumerable<Symbol> LookupSymbols(Symbol symbol, bool includeExpired, string securityCurrency = null)
         {
-            //Removed Conditional check for supported asset types, because we can pass the 
-
             var lookupName = symbol.Underlying?.Value ?? symbol.Value;
             var underlyingSecurityType = symbol.Underlying?.SecurityType ?? symbol.SecurityType;
+
+            if (underlyingSecurityType != SecurityType.Equity && underlyingSecurityType != SecurityType.Index)
+            {
+                Log.Error($"TradierBrokerage.LookupSymbols(): No option chain for security type {underlyingSecurityType}: {symbol.Value}");
+                return Enumerable.Empty<Symbol>();
+            }
 
             Log.Trace($"TradierBrokerage.LookupSymbols(): Requesting symbol list for {lookupName} ...");
 
