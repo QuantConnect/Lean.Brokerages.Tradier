@@ -256,7 +256,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 Assert.Fail($"No quote available for {symbol.Value}. Cannot proceed with option selection.");
             }
             // Improved option selection logic
-            var candidates = chain
+            var option = chain
                 // Include both standard and weekly options (many liquid options are weeklies)
                 .Where(x => x.ID.Date >= endUtc.ConvertFromUtc(mhdb.ExchangeHours.TimeZone))
                 // Prefer calls for better liquidity
@@ -265,17 +265,13 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 .OrderBy(x => x.ID.Date)
                 // Then by strike proximity to current price (ATM or slightly ITM)
                 .ThenBy(x => Math.Abs(x.ID.StrikePrice - quote))
-                .Take(20)
-                .ToList();
+                // Take the first one that should have reasonable liquidity
+                .FirstOrDefault();
 
-            if (candidates.Count == 0)
+            if (option == null)
             {
                 Assert.Fail($"No suitable options found for {symbol.Value}. Available options: {chain.Count}");
             }
-
-            // Take the most traded one, the contract at the money can have no trades for days
-            var volumes = _brokerage.GetQuotes(candidates.Select(mapper.GetBrokerageSymbol).ToList()).ToDictionary(x => x.Symbol, x => x.Volume);
-            var option = candidates.OrderByDescending(x => volumes.GetValueOrDefault(mapper.GetBrokerageSymbol(x))).First();
 
             var request = new HistoryRequest(startUtc,
                 endUtc,
