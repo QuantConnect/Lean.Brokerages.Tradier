@@ -1698,6 +1698,23 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.That(parameters["underlying"], Is.EqualTo("GOOGL"));
         }
 
+        [Test]
+        public void LookupSymbolsWhenUnderlyingHasShareClassReturnsContractsOnTheUnderlying()
+        {
+            // Arrange
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>()))
+                .Returns(CreateResponse("{\"symbols\":[{\"rootSymbol\":\"HEIA\",\"options\":[\"HEIA270115C00340000\"]}]}"));
+            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+            var underlying = Symbol.Create("HEI.A", SecurityType.Equity, Market.USA);
+
+            // Act
+            var contracts = brokerage.LookupSymbols(Symbol.CreateCanonicalOption(underlying), includeExpired: true).ToList();
+
+            // Assert
+            Assert.That(contracts.Single().Underlying, Is.EqualTo(underlying));
+        }
+
         // the orders container is only meant to be deserialized, its converter doesn't write, so wrap the orders by hand
         private static string SerializeOrders(params TradierOrder[] orders)
         {

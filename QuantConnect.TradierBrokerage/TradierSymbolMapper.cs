@@ -107,8 +107,9 @@ namespace QuantConnect.Brokerages.Tradier
         /// Converts a Tradier symbol to a Lean symbol instance
         /// </summary>
         /// <param name="brokerageSymbol">The Tradier symbol</param>
+        /// <param name="knownUnderlying">The equity of an equity option when the caller knows it, it is not asked from Tradier then</param>
         /// <returns>A new Lean Symbol instance</returns>
-        public Symbol GetLeanSymbol(string brokerageSymbol)
+        public Symbol GetLeanSymbol(string brokerageSymbol, Symbol knownUnderlying = null)
         {
             if (brokerageSymbol.Length > 15)
             {
@@ -128,6 +129,10 @@ namespace QuantConnect.Brokerages.Tradier
                         if (!SymbolRepresentation.TryDecomposeOptionTickerOSI(brokerageSymbol, out var optionTicker, out var expiration, out var right, out var strike))
                         {
                             throw new NotSupportedException($"{nameof(TradierSymbolMapper)}.{nameof(GetLeanSymbol)}: Unsupported option symbol '{brokerageSymbol}': Could not parse as OSI format");
+                        }
+                        if (knownUnderlying?.SecurityType == SecurityType.Equity)
+                        {
+                            return Symbol.CreateOption(knownUnderlying, Market.USA, securityType.DefaultOptionStyle(), right, strike, expiration);
                         }
                         var underlyingBrokerageSymbol = GetUnderlyingBrokerageSymbol(brokerageSymbol,optionTicker);
                         var originalUnderlying = !string.IsNullOrEmpty(underlyingBrokerageSymbol) 

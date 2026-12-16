@@ -44,6 +44,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     new TestCaseData(Symbol.Create("SPXW", SecurityType.IndexOption, Market.USA)).SetDescription("built as Lean's downloader builds it, on an index named SPXW"),
                     new TestCaseData(Symbol.Create("XSP", SecurityType.IndexOption, Market.USA)),
                     new TestCaseData(Symbol.CreateCanonicalOption(Symbol.Create("BRK.B", SecurityType.Equity, Market.USA))),
+                    new TestCaseData(Symbol.CreateCanonicalOption(Symbol.Create("HEI.A", SecurityType.Equity, Market.USA))).SetDescription("Tradier has no prices in the quote of a HEIA contract"),
                     new TestCaseData(Symbol.Create("RUT", SecurityType.IndexOption, Market.USA)).SetDescription("RUT has a second root, RUTW"),
                     new TestCaseData(Symbol.Create("SQQQ", SecurityType.Option, Market.USA)).SetDescription("SQQQ has adjusted roots, SQQQ1 and SQQQ2"),
                 ];

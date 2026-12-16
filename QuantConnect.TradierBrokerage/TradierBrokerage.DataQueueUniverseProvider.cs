@@ -48,7 +48,8 @@ namespace QuantConnect.Brokerages.Tradier
             var today = DateTime.UtcNow.ConvertFromUtc(TimeZones.NewYork).Date;
             
             // Convert Lean symbol to brokerage format for API call (e.g., BRK.B -> BRK/B)
-            var brokerageLookupName = _symbolMapper.GetBrokerageSymbol(symbol.Underlying ?? symbol);
+            var underlying = symbol.Underlying ?? symbol;
+            var brokerageLookupName = _symbolMapper.GetBrokerageSymbol(underlying);
 
             // Use Tradier's options lookup API endpoint to get options symbols
             var root = brokerageLookupName.Replace("/", string.Empty);
@@ -66,7 +67,7 @@ namespace QuantConnect.Brokerages.Tradier
                 {
                     try
                     {
-                        var leanSymbol = _symbolMapper.GetLeanSymbol(optionSymbol);
+                        var leanSymbol = _symbolMapper.GetLeanSymbol(optionSymbol, underlying);
                         if (leanSymbol != null)
                         {
                             symbols.Add(leanSymbol);
