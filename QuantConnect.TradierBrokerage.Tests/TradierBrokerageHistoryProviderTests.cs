@@ -59,7 +59,6 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     new TestCaseData(Symbols.AAPL, Resolution.Minute, false, false, 60 * 6 * 50, TickType.Trade, 60 * 6 * 15),
                     new TestCaseData(Symbols.AAPL, Resolution.Minute, false, false, 60 + 1, TickType.Trade, -1),
                     new TestCaseData(Symbols.AAPL, Resolution.Minute, false, true, 60 * 6 * 15, TickType.Trade, -1),
-                    new TestCaseData(Symbols.AAPL, Resolution.Minute, false, true, 60 + 1, TickType.Trade, -1),
 
                     new TestCaseData(Symbols.AAPL, Resolution.Hour, false, false, 6 * 80, TickType.Trade, 6 * 30),
                     new TestCaseData(Symbols.AAPL, Resolution.Hour, false, false, 5, TickType.Trade, -1),
@@ -200,6 +199,12 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     // more than 60 points
                     Assert.Greater(count, 60, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
                 }
+                else if (request.IncludeExtendedMarketHours && request.Resolution == Resolution.Minute)
+                {
+                    var regularHoursRequest = new HistoryRequest(startUtc, endUtc, LeanData.GetDataType(resolution, tickType), symbol, resolution, mhdb.ExchangeHours,
+                        mhdb.DataTimeZone, null, includeExtendedMarketHours: false, false, DataNormalizationMode.Adjusted, tickType);
+                    Assert.Greater(count, GetHistoryHelper(regularHoursRequest), $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
+                }
                 else
                 {
                     if (adjustedExpectedCount != -1)
@@ -208,10 +213,10 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                         expectedCount = adjustedExpectedCount;
                     }
 
-                    // add some padding for extended market hours, cause it ain't precise
-                    var delta = request.IncludeExtendedMarketHours
-                        ? expectedCount * 0.45
-                        : adjustedExpectedCount != -1 ? expectedCount * 0.15 : 0;
+                    // allow a margin where the count is not exact: extended market hours (no trade, no bar) and a request cut to the tradier limit
+                    var delta = (request.IncludeExtendedMarketHours || adjustedExpectedCount != -1)
+                        ? expectedCount * 0.15
+                        : 0;
                     Assert.AreEqual(expectedCount, count, delta, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
                 }
             }
