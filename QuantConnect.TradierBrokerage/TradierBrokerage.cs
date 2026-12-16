@@ -623,7 +623,7 @@ namespace QuantConnect.Brokerages.Tradier
         /// <summary>
         /// Get the historical bars for this period
         /// </summary>
-        private IEnumerable<TradierTimeSeries> GetTimeSeries(HistoryRequest historyRequest, DateTime start, DateTime end, TradierTimeSeriesIntervals interval)
+        private IEnumerable<TradierTimeSeries> GetTimeSeries(HistoryRequest historyRequest, DateTime startUtc, DateTime endUtc, TradierTimeSeriesIntervals interval)
         {
             // Create and send request, take into account tradier limitations, else we get an error like:
             // 'Invalid parameter, start: must be on or after 2024-01-15 00:00:00.'
@@ -653,8 +653,8 @@ Interval	Data Available (Open)	Data Available (All)
                 throw new ArgumentException($"Invalid TradierTimeSeriesIntervals value: {interval}");
             }
 
-            var nyCurrentTime = DateTime.UtcNow.ConvertFromUtc(TimeZones.NewYork);
-            if (nyCurrentTime - start > maximumTimeAgo)
+            var earliestStartUtc = DateTime.UtcNow.ConvertFromUtc(TimeZones.NewYork).Add(-maximumTimeAgo).ConvertToUtc(TimeZones.NewYork);
+            if (startUtc < earliestStartUtc)
             {
                 if (!_loggedInvalidStartTimeForHistory)
                 {
@@ -662,15 +662,15 @@ Interval	Data Available (Open)	Data Available (All)
                     OnMessage(new BrokerageMessageEvent(BrokerageMessageType.Warning, "InvalidStartTime", "Warning: Adjusting history request start time to fit Tradier limitations"));
                 }
 
-                start = nyCurrentTime.Add(-maximumTimeAgo);
-                if (start > end)
+                startUtc = earliestStartUtc;
+                if (startUtc > endUtc)
                 {
                     yield break;
                 }
             }
 
-            var requestEnd = end;
-            var requestStart = start;
+            var requestEnd = endUtc;
+            var requestStart = startUtc;
 
             // we ask tick data in chunks, if not tradier API blows up
             if (interval == TradierTimeSeriesIntervals.Tick && requestEnd > (requestStart + Time.OneHour))
@@ -679,15 +679,18 @@ Interval	Data Available (Open)	Data Available (All)
             }
 
             var ticker = _symbolMapper.GetBrokerageSymbol(historyRequest.Symbol);
+            var exchangeTz = historyRequest.ExchangeHours.TimeZone;
             do
             {
-                if (historyRequest.ExchangeHours.IsOpen(requestStart, requestEnd, historyRequest.IncludeExtendedMarketHours))
+                var requestStartLocal = requestStart.ConvertFromUtc(exchangeTz);
+                var requestEndLocal = requestEnd.ConvertFromUtc(exchangeTz);
+                if (historyRequest.ExchangeHours.IsOpen(requestStartLocal, requestEndLocal, historyRequest.IncludeExtendedMarketHours))
                 {
                     var request = new RestRequest("markets/timesales", Method.GET);
                     request.AddParameter("symbol", ticker, ParameterType.QueryString);
                     request.AddParameter("interval", GetEnumDescription(interval), ParameterType.QueryString);
-                    request.AddParameter("start", requestStart.ToStringInvariant("yyyy-MM-dd HH:mm"), ParameterType.QueryString);
-                    request.AddParameter("end", requestEnd.ToStringInvariant("yyyy-MM-dd HH:mm"), ParameterType.QueryString);
+                    request.AddParameter("start", requestStart.ConvertFromUtc(TimeZones.NewYork).ToStringInvariant("yyyy-MM-dd HH:mm"), ParameterType.QueryString);
+                    request.AddParameter("end", requestEnd.ConvertFromUtc(TimeZones.NewYork).ToStringInvariant("yyyy-MM-dd HH:mm"), ParameterType.QueryString);
                     request.AddParameter("session_filter", historyRequest.IncludeExtendedMarketHours ? "all" : "open", ParameterType.QueryString);
                     var dataContainer = Execute<TradierTimeSeriesContainer>(request, TradierApiRequestType.Data, "series");
 
@@ -701,23 +704,23 @@ Interval	Data Available (Open)	Data Available (All)
                 requestStart += Time.OneHour;
                 requestEnd += Time.OneHour;
             }
-            while (requestEnd < end);
+            while (requestEnd < endUtc);
         }
 
         /// <summary>
         /// Get full daily, weekly or monthly bars of historical periods:
         /// </summary>
         private List<TradierHistoryBar> GetHistoricalData(Symbol symbol,
-            DateTime start,
-            DateTime end,
+            DateTime startUtc,
+            DateTime endUtc,
             TradierHistoricalDataIntervals interval = TradierHistoricalDataIntervals.Daily)
         {
             // Create and send request
             var ticker = _symbolMapper.GetBrokerageSymbol(symbol);
             var request = new RestRequest("markets/history", Method.GET);
             request.AddParameter("symbol", ticker, ParameterType.QueryString);
-            request.AddParameter("start", start.ToStringInvariant("yyyy-MM-dd"), ParameterType.QueryString);
-            request.AddParameter("end", end.ToStringInvariant("yyyy-MM-dd"), ParameterType.QueryString);
+            request.AddParameter("start", startUtc.ConvertFromUtc(TimeZones.NewYork).ToStringInvariant("yyyy-MM-dd"), ParameterType.QueryString);
+            request.AddParameter("end", endUtc.ConvertFromUtc(TimeZones.NewYork).ToStringInvariant("yyyy-MM-dd"), ParameterType.QueryString);
             request.AddParameter("interval", GetEnumDescription(interval));
             var dataContainer = Execute<TradierHistoryDataContainer>(request, TradierApiRequestType.Data, "history");
 

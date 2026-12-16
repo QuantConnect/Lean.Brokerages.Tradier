@@ -70,6 +70,8 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     new TestCaseData(Symbols.AAPL, Resolution.Daily, false, false, 6, TickType.Trade, -1),
 
                     new TestCaseData(Symbols.SPX, Resolution.Tick, false, false, 60 * 6 * 2, TickType.Trade, -1),
+                    new TestCaseData(Symbols.SPX, Resolution.Minute, false, false, 60, TickType.Trade, -1),
+                    new TestCaseData(Symbols.SPX, Resolution.Hour, false, false, 5, TickType.Trade, -1),
 
                     // invalid tick type, null result
                     new TestCaseData(Symbols.AAPL, Resolution.Minute, true, false, 0, TickType.Quote, -1),
