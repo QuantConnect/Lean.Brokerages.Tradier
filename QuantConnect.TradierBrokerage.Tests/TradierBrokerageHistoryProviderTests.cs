@@ -189,36 +189,35 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             if (unsupported)
             {
                 Assert.IsNull(_brokerage.GetHistory(request));
+                return;
+            }
+
+            var count = GetHistoryHelper(request);
+
+            if (request.Resolution == Resolution.Tick || request.Resolution == Resolution.Second)
+            {
+                // more than 60 points
+                Assert.Greater(count, 60, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
+            }
+            else if (request.IncludeExtendedMarketHours && request.Resolution == Resolution.Minute)
+            {
+                var regularHoursRequest = new HistoryRequest(startUtc, endUtc, LeanData.GetDataType(resolution, tickType), symbol, resolution, mhdb.ExchangeHours,
+                    mhdb.DataTimeZone, null, includeExtendedMarketHours: false, false, DataNormalizationMode.Adjusted, tickType);
+                Assert.Greater(count, GetHistoryHelper(regularHoursRequest), $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
             }
             else
             {
-                var count = GetHistoryHelper(request);
+                if (adjustedExpectedCount != -1)
+                {
+                    // the request was over the tradier api limit so it get's reduced
+                    expectedCount = adjustedExpectedCount;
+                }
 
-                if (request.Resolution == Resolution.Tick || request.Resolution == Resolution.Second)
-                {
-                    // more than 60 points
-                    Assert.Greater(count, 60, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
-                }
-                else if (request.IncludeExtendedMarketHours && request.Resolution == Resolution.Minute)
-                {
-                    var regularHoursRequest = new HistoryRequest(startUtc, endUtc, LeanData.GetDataType(resolution, tickType), symbol, resolution, mhdb.ExchangeHours,
-                        mhdb.DataTimeZone, null, includeExtendedMarketHours: false, false, DataNormalizationMode.Adjusted, tickType);
-                    Assert.Greater(count, GetHistoryHelper(regularHoursRequest), $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
-                }
-                else
-                {
-                    if (adjustedExpectedCount != -1)
-                    {
-                        // the request was over the tradier api limit so it get's reduced
-                        expectedCount = adjustedExpectedCount;
-                    }
-
-                    // allow a margin where the count is not exact: extended market hours (no trade, no bar) and a request cut to the tradier limit
-                    var delta = (request.IncludeExtendedMarketHours || adjustedExpectedCount != -1)
-                        ? expectedCount * 0.15
-                        : 0;
-                    Assert.AreEqual(expectedCount, count, delta, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
-                }
+                // allow a margin where the count is not exact: extended market hours (no trade, no bar) and a request cut to the tradier limit
+                var delta = (request.IncludeExtendedMarketHours || adjustedExpectedCount != -1)
+                    ? expectedCount * 0.15
+                    : 0;
+                Assert.AreEqual(expectedCount, count, delta, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
             }
         }
 
