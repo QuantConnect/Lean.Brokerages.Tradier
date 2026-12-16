@@ -107,9 +107,19 @@ namespace QuantConnect.Brokerages.Tradier
         /// Converts a Tradier symbol to a Lean symbol instance
         /// </summary>
         /// <param name="brokerageSymbol">The Tradier symbol</param>
+        /// <returns>A new Lean Symbol instance</returns>
+        public Symbol GetLeanSymbol(string brokerageSymbol)
+        {
+            return GetLeanSymbol(brokerageSymbol, null);
+        }
+
+        /// <summary>
+        /// Converts a Tradier symbol to a Lean symbol instance
+        /// </summary>
+        /// <param name="brokerageSymbol">The Tradier symbol</param>
         /// <param name="knownUnderlying">The equity of an equity option when the caller knows it, it is not asked from Tradier then</param>
         /// <returns>A new Lean Symbol instance</returns>
-        public Symbol GetLeanSymbol(string brokerageSymbol, Symbol knownUnderlying = null)
+        internal Symbol GetLeanSymbol(string brokerageSymbol, Symbol knownUnderlying)
         {
             if (brokerageSymbol.Length > 15)
             {

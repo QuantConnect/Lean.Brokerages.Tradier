@@ -97,5 +97,18 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             // Assert
             Assert.That(brokerageSymbol, Is.EqualTo(expectedBrokerageSymbol));
         }
+
+        [Test]
+        public void GetLeanSymbolWhenBoundToOneArgumentDelegateReturnsLeanSymbol()
+        {
+            // Arrange
+            Func<string, Symbol> getLeanSymbol = _symbolMapper.GetLeanSymbol;
+
+            // Act
+            var symbol = getLeanSymbol("SPX");
+
+            // Assert
+            Assert.That(symbol, Is.EqualTo(Symbols.SPX));
+        }
     }
 }
