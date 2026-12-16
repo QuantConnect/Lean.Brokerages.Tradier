@@ -1627,6 +1627,99 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.That(canceledIds, Is.EqualTo(new[] { "1235" }));
         }
 
+        [TestCase("SPX", 7000)]
+        [TestCase("SPXW", 6950, Description = "built as Lean's downloader builds it, on an index named SPXW")]
+        public void LookupSymbolsWhenUnderlyingHasSeveralRootsReturnsRequestedRoot(string ticker, int expectedStrike)
+        {
+            // Arrange
+            var answer = """
+                {"symbols":[
+                    {"rootSymbol":"SPXO","options":["SPXO270115C06900000"]},
+                    {"rootSymbol":"SPXW","options":["SPXW270115C06950000"]},
+                    {"rootSymbol":"SPX","options":["SPX270115C07000000"]}]}
+                """;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>())).Returns<IRestRequest>(request =>
+                CreateResponse("SPX".Equals(request.Parameters.Single(x => x.Name == "underlying").Value) ? answer : "{\"symbols\":null}"));
+            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+            var symbol = Symbol.Create(ticker, SecurityType.IndexOption, Market.USA);
+
+            // Act
+            var contracts = brokerage.LookupSymbols(symbol, includeExpired: true).ToList();
+
+            // Assert
+            var expected = Symbol.CreateOption(Symbols.SPX, ticker, Market.USA, OptionStyle.European, OptionRight.Call, expectedStrike, new DateTime(2027, 1, 15));
+            Assert.That(contracts, Is.EqualTo(new[] { expected }));
+        }
+
+        [Test]
+        public void LookupSymbolsWhenRootIsNotListedReturnsEmptyChain()
+        {
+            // Arrange
+            var answer = """
+                {"symbols":[
+                    {"rootSymbol":"NDX","options":["NDX270115C25000000"]},
+                    {"rootSymbol":"NDXP","options":["NDXP270115C25100000"]}]}
+                """;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>())).Returns(CreateResponse(answer));
+            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+            var symbol = Symbol.Create("NQX", SecurityType.IndexOption, Market.USA);
+
+            // Act
+            var contracts = brokerage.LookupSymbols(symbol, includeExpired: true).ToList();
+
+            // Assert
+            Assert.That(contracts, Is.Empty);
+        }
+
+        [Test]
+        public void LookupSymbolsWhenUnderlyingTickerChangedRequestsCurrentTicker()
+        {
+            // Arrange
+            TestGlobals.Initialize();
+            List<IRestRequest> requests = [];
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>())).Returns<IRestRequest>(request =>
+            {
+                requests.Add(request);
+                return CreateResponse("{\"symbols\":null}");
+            });
+            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+            var canonical = Symbol.CreateCanonicalOption(Symbol.Create("GOOGL", SecurityType.Equity, Market.USA));
+            var symbol = SymbolCache.GetSymbol(canonical.ID.ToString());
+            Assert.That(symbol.Underlying.Value, Is.EqualTo("GOOG"));
+
+            // Act
+            brokerage.LookupSymbols(symbol, includeExpired: true).ToList();
+
+            // Assert
+            var parameters = requests.Single().Parameters.ToDictionary(x => x.Name, x => x.Value);
+            Assert.That(parameters["underlying"], Is.EqualTo("GOOGL"));
+        }
+
+        [Test]
+        public void LookupSymbolsWhenUnderlyingHasShareClassReturnsContractsOnTheUnderlying()
+        {
+            // Arrange
+            var answer = """
+                {"symbols":[
+                    {"rootSymbol":"HEIA1","options":["HEIA1270115C00100000"]},
+                    {"rootSymbol":"HEIA","options":["HEIA270115C00340000"]}]}
+                """;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>())).Returns(CreateResponse(answer));
+            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+            var underlying = Symbol.Create("HEI.A", SecurityType.Equity, Market.USA);
+
+            // Act
+            var contracts = brokerage.LookupSymbols(Symbol.CreateCanonicalOption(underlying), includeExpired: true).ToList();
+
+            // Assert
+            var expected = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 340m, new DateTime(2027, 1, 15));
+            Assert.That(contracts, Is.EqualTo(new[] { expected }));
+        }
+
         // the orders container is only meant to be deserialized, its converter doesn't write, so wrap the orders by hand
         private static string SerializeOrders(params TradierOrder[] orders)
         {
@@ -1739,7 +1832,8 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 new Dictionary<TradierApiRequestType, RateGate>
                 {
                     { TradierApiRequestType.Standard, new RateGate(1, TimeSpan.FromMilliseconds(1)) },
-                    { TradierApiRequestType.Orders, new RateGate(1, TimeSpan.FromMilliseconds(1)) }
+                    { TradierApiRequestType.Orders, new RateGate(1, TimeSpan.FromMilliseconds(1)) },
+                    { TradierApiRequestType.Data, new RateGate(1, TimeSpan.FromMilliseconds(1)) }
                 });
 
             return brokerage;
