@@ -1702,9 +1702,13 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         public void LookupSymbolsWhenUnderlyingHasShareClassReturnsContractsOnTheUnderlying()
         {
             // Arrange
+            var answer = """
+                {"symbols":[
+                    {"rootSymbol":"HEIA1","options":["HEIA1270115C00100000"]},
+                    {"rootSymbol":"HEIA","options":["HEIA270115C00340000"]}]}
+                """;
             var restClient = new Mock<IRestClient>();
-            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>()))
-                .Returns(CreateResponse("{\"symbols\":[{\"rootSymbol\":\"HEIA\",\"options\":[\"HEIA270115C00340000\"]}]}"));
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>())).Returns(CreateResponse(answer));
             var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
             var underlying = Symbol.Create("HEI.A", SecurityType.Equity, Market.USA);
 
@@ -1712,7 +1716,8 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             var contracts = brokerage.LookupSymbols(Symbol.CreateCanonicalOption(underlying), includeExpired: true).ToList();
 
             // Assert
-            Assert.That(contracts.Single().Underlying, Is.EqualTo(underlying));
+            var expected = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 340m, new DateTime(2027, 1, 15));
+            Assert.That(contracts, Is.EqualTo(new[] { expected }));
         }
 
         // the orders container is only meant to be deserialized, its converter doesn't write, so wrap the orders by hand
