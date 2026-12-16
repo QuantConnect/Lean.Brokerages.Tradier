@@ -203,7 +203,12 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             {
                 var regularHoursRequest = new HistoryRequest(startUtc, endUtc, LeanData.GetDataType(resolution, tickType), symbol, resolution, mhdb.ExchangeHours,
                     mhdb.DataTimeZone, null, includeExtendedMarketHours: false, false, DataNormalizationMode.Adjusted, tickType);
-                Assert.Greater(count, GetHistoryHelper(regularHoursRequest), $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
+                var regularHoursBarTimes = _brokerage.GetHistory(regularHoursRequest).Select(x => x.EndTime).ToList();
+                var extendedHoursBarTimes = _brokerage.GetHistory(request).Select(x => x.EndTime).ToList();
+
+                Assert.IsNotEmpty(regularHoursBarTimes);
+                CollectionAssert.IsSubsetOf(regularHoursBarTimes, extendedHoursBarTimes);
+                Assert.Greater(extendedHoursBarTimes.Count, regularHoursBarTimes.Count);
             }
             else
             {
