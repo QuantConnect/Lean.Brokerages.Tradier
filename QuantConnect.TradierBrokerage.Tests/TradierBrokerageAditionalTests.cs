@@ -1592,6 +1592,33 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.That(parameters["symbol"], Is.EqualTo(expectedSymbol));
         }
 
+        [Test]
+        public void PlaceOrderWhenResponseHasNoOrderIdReturnsFalse()
+        {
+            // Arrange
+            TestGlobals.Initialize();
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.POST)))
+                .Returns(() => CreateResponse("{\"order\":{\"id\":0,\"status\":\"ok\",\"partner_id\":\"partner\"}}"));
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET)))
+                .Returns(() => CreateResponse(SerializeOrders()));
+            var orderProvider = new OrderProvider();
+            var brokerage = CreateBrokerageWithOrderTracking(orderProvider, restClient.Object);
+            List<OrderEvent> orderEvents = [];
+            brokerage.OrdersStatusChanged += (_, events) => orderEvents.AddRange(events);
+            var order = new MarketOrder(Symbol.Create("ZZZZZZ", SecurityType.Equity, Market.USA), -1m, DateTime.UtcNow);
+            orderProvider.Add(order);
+
+            // Act
+            var isPlaced = brokerage.PlaceOrder(order);
+
+            // Assert
+            CollectionAssert.AreEqual(new[] { OrderStatus.Invalid }, orderEvents.Select(x => x.Status));
+            Assert.IsEmpty(GetCachedOpenOrders(brokerage));
+            Assert.IsEmpty(order.BrokerId);
+            Assert.IsFalse(isPlaced);
+        }
+
         [TestCase("BRK.B")]
         [TestCase("SPY")]
         public void PlaceOrderWhenSymbolHasWorkingOrderCancelsIt(string ticker)

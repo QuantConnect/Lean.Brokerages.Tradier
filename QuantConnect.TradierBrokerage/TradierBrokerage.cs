@@ -1205,7 +1205,7 @@ Interval	Data Available (Open)	Data Available (All)
                 );
 
             // if no errors, add to our open orders collection
-            if (response != null && response.Errors.Errors.IsNullOrEmpty())
+            if (response != null && response.Errors.Errors.IsNullOrEmpty() && response.Order.Id != 0)
             {
                 Log.Trace($"TradierBrokerage.TradierPlaceOrder(): order submitted successfully: {response.Order.Id}");
 
@@ -1283,6 +1283,8 @@ Interval	Data Available (Open)	Data Available (All)
                         Log.Trace("TradierBrokerage.TradierPlaceOrder(): Successfully resolved missing order ID: " + recentOrder.Id);
                     });
                 }
+
+                return null;
             }
 
             return response;
