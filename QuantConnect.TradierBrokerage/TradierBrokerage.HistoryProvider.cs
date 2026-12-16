@@ -76,30 +76,27 @@ namespace QuantConnect.Brokerages.Tradier
                 return null;
             }
 
-            var start = request.StartTimeUtc.ConvertFromUtc(TimeZones.NewYork);
-            var end = request.EndTimeUtc.ConvertFromUtc(TimeZones.NewYork);
-
             IEnumerable<BaseData> history;
             switch (request.Resolution)
             {
                 case Resolution.Tick:
-                    history = GetHistoryTick(request, start, end);
+                    history = GetHistoryTick(request, request.StartTimeUtc, request.EndTimeUtc);
                     break;
 
                 case Resolution.Second:
-                    history = GetHistorySecond(request, start, end);
+                    history = GetHistorySecond(request, request.StartTimeUtc, request.EndTimeUtc);
                     break;
 
                 case Resolution.Minute:
-                    history = GetHistoryMinute(request, start, end);
+                    history = GetHistoryMinute(request, request.StartTimeUtc, request.EndTimeUtc);
                     break;
 
                 case Resolution.Hour:
-                    history = GetHistoryHour(request, start, end);
+                    history = GetHistoryHour(request, request.StartTimeUtc, request.EndTimeUtc);
                     break;
 
                 case Resolution.Daily:
-                    history = GetHistoryDaily(request, start, end);
+                    history = GetHistoryDaily(request, request.StartTimeUtc, request.EndTimeUtc);
                     break;
 
                 default:
@@ -111,11 +108,11 @@ namespace QuantConnect.Brokerages.Tradier
                 request.ExchangeHours.IsOpen(bar.Time, bar.EndTime, request.IncludeExtendedMarketHours));
         }
 
-        private IEnumerable<BaseData> GetHistoryTick(HistoryRequest request, DateTime start, DateTime end)
+        private IEnumerable<BaseData> GetHistoryTick(HistoryRequest request, DateTime startUtc, DateTime endUtc)
         {
             var symbol = request.Symbol;
             var exchangeTz = request.ExchangeHours.TimeZone;
-            var history = GetTimeSeries(request, start, end, TradierTimeSeriesIntervals.Tick);
+            var history = GetTimeSeries(request, startUtc, endUtc, TradierTimeSeriesIntervals.Tick);
 
             return history.Select(tick => new Tick
             {
@@ -128,13 +125,13 @@ namespace QuantConnect.Brokerages.Tradier
             });
         }
 
-        private IEnumerable<BaseData> GetHistorySecond(HistoryRequest request, DateTime start, DateTime end)
+        private IEnumerable<BaseData> GetHistorySecond(HistoryRequest request, DateTime startUtc, DateTime endUtc)
         {
             var symbol = request.Symbol;
             var requestedBarSpan = request.Resolution.ToTimeSpan();
 
             // aggregate ticks into 1 second bars
-            var result = GetHistoryTick(request, start, end)
+            var result = GetHistoryTick(request, startUtc, endUtc)
                 .OfType<Tick>()
                 .GroupBy(x => x.Time.RoundDown(requestedBarSpan))
                 .Select(g => new TradeBar(
@@ -150,22 +147,22 @@ namespace QuantConnect.Brokerages.Tradier
             return result;
         }
 
-        private IEnumerable<BaseData> GetHistoryMinute(HistoryRequest request, DateTime start, DateTime end)
+        private IEnumerable<BaseData> GetHistoryMinute(HistoryRequest request, DateTime startUtc, DateTime endUtc)
         {
             var symbol = request.Symbol;
             var exchangeTz = request.ExchangeHours.TimeZone;
             var requestedBarSpan = request.Resolution.ToTimeSpan();
-            var history = GetTimeSeries(request, start, end, TradierTimeSeriesIntervals.OneMinute);
+            var history = GetTimeSeries(request, startUtc, endUtc, TradierTimeSeriesIntervals.OneMinute);
 
             return history.Select(bar => new TradeBar(bar.Time.ConvertTo(TimeZones.NewYork, exchangeTz), symbol, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume, requestedBarSpan));
         }
 
-        private IEnumerable<BaseData> GetHistoryHour(HistoryRequest request, DateTime start, DateTime end)
+        private IEnumerable<BaseData> GetHistoryHour(HistoryRequest request, DateTime startUtc, DateTime endUtc)
         {
             var symbol = request.Symbol;
             var exchangeTz = request.ExchangeHours.TimeZone;
             var requestedBarSpan = request.Resolution.ToTimeSpan();
-            var history = GetTimeSeries(request, start, end, TradierTimeSeriesIntervals.FifteenMinutes);
+            var history = GetTimeSeries(request, startUtc, endUtc, TradierTimeSeriesIntervals.FifteenMinutes);
 
             var tradierBarSpan = TimeSpan.FromMinutes(15);
             var result = history.Select(bar => new TradeBar(bar.Time.ConvertTo(TimeZones.NewYork, exchangeTz), symbol, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume, tradierBarSpan));
@@ -174,12 +171,12 @@ namespace QuantConnect.Brokerages.Tradier
             return LeanData.AggregateTradeBars(result, symbol, requestedBarSpan);
         }
 
-        private IEnumerable<BaseData> GetHistoryDaily(HistoryRequest request, DateTime start, DateTime end)
+        private IEnumerable<BaseData> GetHistoryDaily(HistoryRequest request, DateTime startUtc, DateTime endUtc)
         {
             var symbol = request.Symbol;
             var exchangeTz = request.ExchangeHours.TimeZone;
             var requestedBarSpan = request.Resolution.ToTimeSpan();
-            var history = GetHistoricalData(symbol, start, end);
+            var history = GetHistoricalData(symbol, startUtc, endUtc);
 
             if (history == null)
             {
