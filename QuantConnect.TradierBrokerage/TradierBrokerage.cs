@@ -1268,6 +1268,8 @@ Interval	Data Available (Open)	Data Available (All)
                         Log.Trace("TradierBrokerage.TradierPlaceOrder(): Successfully resolved missing order ID: " + recentOrder.Id);
                     });
                 }
+
+                return null;
             }
 
             return response;
