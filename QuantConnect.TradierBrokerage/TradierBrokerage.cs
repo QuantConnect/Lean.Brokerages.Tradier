@@ -653,8 +653,8 @@ Interval	Data Available (Open)	Data Available (All)
                 throw new ArgumentException($"Invalid TradierTimeSeriesIntervals value: {interval}");
             }
 
-            var utcNow = DateTime.UtcNow;
-            if (utcNow - startUtc > maximumTimeAgo)
+            var earliestStartUtc = DateTime.UtcNow.ConvertFromUtc(TimeZones.NewYork).Add(-maximumTimeAgo).ConvertToUtc(TimeZones.NewYork);
+            if (startUtc < earliestStartUtc)
             {
                 if (!_loggedInvalidStartTimeForHistory)
                 {
@@ -662,7 +662,7 @@ Interval	Data Available (Open)	Data Available (All)
                     OnMessage(new BrokerageMessageEvent(BrokerageMessageType.Warning, "InvalidStartTime", "Warning: Adjusting history request start time to fit Tradier limitations"));
                 }
 
-                startUtc = utcNow.Add(-maximumTimeAgo);
+                startUtc = earliestStartUtc;
                 if (startUtc > endUtc)
                 {
                     yield break;
