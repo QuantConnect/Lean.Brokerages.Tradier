@@ -18,6 +18,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using QuantConnect.Logging;
+using QuantConnect.Securities.IndexOption;
 using QuantConnect.Util;
 
 namespace QuantConnect.Brokerages.Tradier
@@ -47,11 +48,15 @@ namespace QuantConnect.Brokerages.Tradier
             var today = DateTime.UtcNow.ConvertFromUtc(TimeZones.NewYork).Date;
             
             // Convert Lean symbol to brokerage format for API call (e.g., BRK.B -> BRK/B)
-            // For canonical option symbols, we need to use the underlying symbol's security type
-            var brokerageLookupName = _symbolMapper.GetBrokerageSymbol(Symbol.Create(lookupName, (SecurityType)underlyingSecurityType, symbol.ID.Market));
-            
+            var brokerageLookupName = _symbolMapper.GetBrokerageSymbol(symbol.Underlying ?? symbol);
+
             // Use Tradier's options lookup API endpoint to get options symbols
-            var root = symbol.SecurityType == SecurityType.IndexOption ? symbol.ID.Symbol : brokerageLookupName.Replace("/", string.Empty);
+            var root = brokerageLookupName.Replace("/", string.Empty);
+            if (underlyingSecurityType == SecurityType.Index)
+            {
+                root = symbol.ID.Symbol;
+                brokerageLookupName = IndexOptionSymbol.MapToUnderlying(root);
+            }
             var optionsLookupResult = GetOptionsLookup(brokerageLookupName, root);
             
             // Convert Tradier options symbols to Lean symbols
