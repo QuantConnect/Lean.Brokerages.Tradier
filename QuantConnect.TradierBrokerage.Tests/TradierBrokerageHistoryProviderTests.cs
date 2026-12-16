@@ -14,6 +14,7 @@
 */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using QuantConnect.Data;
@@ -192,7 +193,8 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 return;
             }
 
-            var count = GetHistoryHelper(request);
+            var barTimes = GetHistoryHelper(request);
+            var count = barTimes.Count;
 
             if (request.Resolution == Resolution.Tick || request.Resolution == Resolution.Second)
             {
@@ -203,12 +205,11 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             {
                 var regularHoursRequest = new HistoryRequest(startUtc, endUtc, LeanData.GetDataType(resolution, tickType), symbol, resolution, mhdb.ExchangeHours,
                     mhdb.DataTimeZone, null, includeExtendedMarketHours: false, false, DataNormalizationMode.Adjusted, tickType);
-                var regularHoursBarTimes = _brokerage.GetHistory(regularHoursRequest).Select(x => x.EndTime).ToList();
-                var extendedHoursBarTimes = _brokerage.GetHistory(request).Select(x => x.EndTime).ToList();
+                var regularHoursBarTimes = GetHistoryHelper(regularHoursRequest);
 
                 Assert.IsNotEmpty(regularHoursBarTimes);
-                CollectionAssert.IsSubsetOf(regularHoursBarTimes, extendedHoursBarTimes);
-                Assert.Greater(extendedHoursBarTimes.Count, regularHoursBarTimes.Count);
+                CollectionAssert.IsSubsetOf(regularHoursBarTimes, barTimes);
+                Assert.Greater(barTimes.Count, regularHoursBarTimes.Count);
             }
             else
             {
@@ -286,7 +287,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 DataNormalizationMode.Adjusted,
                 TickType.Trade);
 
-            var count = GetHistoryHelper(request);
+            var count = GetHistoryHelper(request).Count;
             
             // more than X points
             Assert.Greater(count, 0, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
@@ -321,9 +322,9 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             startTimeUtc = localStartTime.ConvertToUtc(entry.ExchangeHours.TimeZone);
         }
 
-        private int GetHistoryHelper(HistoryRequest request)
+        private List<DateTime> GetHistoryHelper(HistoryRequest request)
         {
-            var count = 0;
+            var barTimes = new List<DateTime>();
             BaseData previous = null;
             var history = _brokerage.GetHistory(request);
 
@@ -344,13 +345,13 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                         Assert.IsTrue(previous.EndTime < data.EndTime);
                     }
                 }
-                count++;
+                barTimes.Add(data.EndTime);
                 previous = data;
 
                 Log.Debug($"{data.EndTime}-{data.Time} {data}");
             }
 
-            return count;
+            return barTimes;
         }
     }
 }
