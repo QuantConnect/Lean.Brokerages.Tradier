@@ -182,6 +182,7 @@ namespace QuantConnect.Brokerages.Tradier
             {
                 return Enumerable.Empty<BaseData>();
             }
+            // daily bars are a date (no time), nothing convert to TZ
             return history.Select(bar => new TradeBar(bar.Time, symbol, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume, requestedBarSpan));
         }
     }
