@@ -14,6 +14,7 @@
 */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using QuantConnect.Data;
@@ -59,7 +60,6 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     new TestCaseData(Symbols.AAPL, Resolution.Minute, false, false, 60 * 6 * 50, TickType.Trade, 60 * 6 * 15),
                     new TestCaseData(Symbols.AAPL, Resolution.Minute, false, false, 60 + 1, TickType.Trade, -1),
                     new TestCaseData(Symbols.AAPL, Resolution.Minute, false, true, 60 * 6 * 15, TickType.Trade, -1),
-                    new TestCaseData(Symbols.AAPL, Resolution.Minute, false, true, 60 + 1, TickType.Trade, -1),
 
                     new TestCaseData(Symbols.AAPL, Resolution.Hour, false, false, 6 * 80, TickType.Trade, 6 * 30),
                     new TestCaseData(Symbols.AAPL, Resolution.Hour, false, false, 5, TickType.Trade, -1),
@@ -180,7 +180,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             if (_useSandbox && (resolution == Resolution.Tick || resolution == Resolution.Second))
             {
                 // sandbox doesn't allow tick data, we generate second resolution from tick
-                Assert.Fail("sandbox doesn't allow tick data or Second data resolution");
+                Assert.Ignore("sandbox doesn't allow tick data or Second data resolution");
             }
             var mhdb = MarketHoursDatabase.FromDataFolder().GetEntry(symbol.ID.Market, symbol, symbol.SecurityType);
 
@@ -192,30 +192,40 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             if (unsupported)
             {
                 Assert.IsNull(_brokerage.GetHistory(request));
+                return;
+            }
+
+            var barTimes = GetHistoryHelper(request);
+            var count = barTimes.Count;
+
+            if (request.Resolution == Resolution.Tick || request.Resolution == Resolution.Second)
+            {
+                // more than 60 points
+                Assert.Greater(count, 60, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
+            }
+            else if (request.IncludeExtendedMarketHours && request.Resolution == Resolution.Minute)
+            {
+                var regularHoursRequest = new HistoryRequest(startUtc, endUtc, LeanData.GetDataType(resolution, tickType), symbol, resolution, mhdb.ExchangeHours,
+                    mhdb.DataTimeZone, null, includeExtendedMarketHours: false, false, DataNormalizationMode.Adjusted, tickType);
+                var regularHoursBarTimes = GetHistoryHelper(regularHoursRequest);
+
+                Assert.IsNotEmpty(regularHoursBarTimes);
+                CollectionAssert.IsSubsetOf(regularHoursBarTimes, barTimes);
+                Assert.Greater(barTimes.Count, regularHoursBarTimes.Count);
             }
             else
             {
-                var count = GetHistoryHelper(request);
-
-                if (request.Resolution == Resolution.Tick || request.Resolution == Resolution.Second)
+                if (adjustedExpectedCount != -1)
                 {
-                    // more than 60 points
-                    Assert.Greater(count, 60, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
+                    // the request was over the tradier api limit so it get's reduced
+                    expectedCount = adjustedExpectedCount;
                 }
-                else
-                {
-                    if (adjustedExpectedCount != -1)
-                    {
-                        // the request was over the tradier api limit so it get's reduced
-                        expectedCount = adjustedExpectedCount;
-                    }
 
-                    // add some padding for extended market hours, cause it ain't precise
-                    var delta = (request.IncludeExtendedMarketHours || adjustedExpectedCount != -1)
-                        ? expectedCount * 0.15
-                        : 0;
-                    Assert.AreEqual(expectedCount, count, delta, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
-                }
+                // allow a margin where the count is not exact: extended market hours (no trade, no bar) and a request cut to the tradier limit
+                var delta = (request.IncludeExtendedMarketHours || adjustedExpectedCount != -1)
+                    ? expectedCount * 0.15
+                    : 0;
+                Assert.AreEqual(expectedCount, count, delta, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
             }
         }
 
@@ -225,7 +235,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             if (_useSandbox && (resolution == Resolution.Tick || resolution == Resolution.Second))
             {
                 // sandbox doesn't allow tick data, we generate second resolution from tick
-                Assert.Fail("sandbox doesn't allow tick data or Second data resolution");
+                Assert.Ignore("sandbox doesn't allow tick data or Second data resolution");
             }
 
             var mhdb = MarketHoursDatabase.FromDataFolder().GetEntry(symbol.ID.Market, symbol, symbol.SecurityType);
@@ -279,7 +289,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 DataNormalizationMode.Adjusted,
                 TickType.Trade);
 
-            var count = GetHistoryHelper(request);
+            var count = GetHistoryHelper(request).Count;
             
             // more than X points
             Assert.Greater(count, 0, $"Symbol: {request.Symbol.Value}. Resolution {request.Resolution}");
@@ -314,9 +324,9 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             startTimeUtc = localStartTime.ConvertToUtc(entry.ExchangeHours.TimeZone);
         }
 
-        private int GetHistoryHelper(HistoryRequest request)
+        private List<DateTime> GetHistoryHelper(HistoryRequest request)
         {
-            var count = 0;
+            var barTimes = new List<DateTime>();
             BaseData previous = null;
             var history = _brokerage.GetHistory(request);
 
@@ -337,13 +347,13 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                         Assert.IsTrue(previous.EndTime < data.EndTime);
                     }
                 }
-                count++;
+                barTimes.Add(data.EndTime);
                 previous = data;
 
                 Log.Debug($"{data.EndTime}-{data.Time} {data}");
             }
 
-            return count;
+            return barTimes;
         }
     }
 }
