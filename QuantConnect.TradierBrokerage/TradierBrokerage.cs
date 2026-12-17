@@ -1608,6 +1608,11 @@ Interval	Data Available (Open)	Data Available (All)
 
         private void ProcessPotentiallyUpdatedOrder(TradierCachedOpenOrder cachedOrder, TradierOrder updatedOrder)
         {
+            if ((updatedOrder.Status is TradierOrderStatus.Open or TradierOrderStatus.Submitted) && updatedOrder.QuantityExecuted > 0)
+            {
+                updatedOrder.Status = updatedOrder.RemainingQuantity == 0 ? TradierOrderStatus.Filled : TradierOrderStatus.PartiallyFilled;
+            }
+
             // Lean only applies fills carried by a fill status, so a closed order that executed part of its quantity
             // has to report that fill before its final status
             if (OrderIsClosed(updatedOrder) && updatedOrder.Status != TradierOrderStatus.Filled
@@ -1631,10 +1636,6 @@ Interval	Data Available (Open)	Data Available (All)
              || ConvertStatus(updatedOrder.Status) != ConvertStatus(cachedOrder.Order.Status))
             {
                 var leanOrderStatus = ConvertStatus(updatedOrder.Status);
-                if (leanOrderStatus == OrderStatus.Submitted && updatedOrder.QuantityExecuted > cachedOrder.Order.QuantityExecuted)
-                {
-                    leanOrderStatus = OrderStatus.PartiallyFilled;
-                }
                 // get original QC order by brokerage id
                 if (!TryGetOrRemoveCrossZeroOrder(updatedOrder.Id.ToStringInvariant(), leanOrderStatus, out var qcOrder))
                 {

@@ -388,6 +388,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     orders.Add(order);
                     Assert.That(brokerage.PlaceOrder(order), Is.True, $"order {order.Id} was not placed");
                     Assert.That(orderClosed.WaitOne(TimeSpan.FromSeconds(30)), Is.True, $"order {order.Id} did not close in 30 s");
+                    Assert.That(orderEvents.Last(x => x.OrderId == order.Id).Status, Is.EqualTo(OrderStatus.Filled), $"order {order.Id} did not fill");
                 }
             }
             finally
@@ -398,10 +399,12 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             // Assert
             foreach (var order in orders)
             {
-                var appliedQuantity = orderEvents
+                var fillQuantities = orderEvents
                     .Where(x => x.OrderId == order.Id && (x.Status == OrderStatus.PartiallyFilled || x.Status == OrderStatus.Filled))
-                    .Sum(x => x.FillQuantity);
-                Assert.That(appliedQuantity, Is.EqualTo(order.Quantity), $"order {order.Id}");
+                    .Select(x => x.FillQuantity)
+                    .ToList();
+                Assert.That(fillQuantities.Sum(), Is.EqualTo(order.Quantity), $"order {order.Id}");
+                Assert.That(fillQuantities, Has.None.EqualTo(0m), $"order {order.Id} has a fill event with no shares");
             }
         }
 
@@ -1179,9 +1182,11 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.IsFalse(GetCachedOpenOrders(brokerage).Contains(BrokerageSideOrderId));
         }
 
-        [TestCase(10)]
-        [TestCase(4)]
-        public void CheckForFillsWhenOpenOrderHasExecutedSharesReportsThemOnFillEvents(decimal executedWhileOpen)
+        [TestCase(10, TradierOrderStatus.Filled, 10, new[] { OrderStatus.Filled }, new[] { 10 })]
+        [TestCase(4, TradierOrderStatus.Filled, 10, new[] { OrderStatus.PartiallyFilled, OrderStatus.Filled }, new[] { 4, 6 })]
+        [TestCase(4, TradierOrderStatus.PartiallyFilled, 4, new[] { OrderStatus.PartiallyFilled }, new[] { 4 })]
+        public void CheckForFillsWhenOpenOrderHasExecutedSharesReportsThemOnFillEvents(decimal executedWhileOpen,
+            TradierOrderStatus nextStatus, decimal nextExecuted, OrderStatus[] expectedStatuses, int[] expectedFillQuantities)
         {
             // Arrange
             var polls = 0;
@@ -1189,7 +1194,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET)))
                 .Returns(() => CreateResponse(Interlocked.Increment(ref polls) == 1
                     ? SerializeOrders(CreateBrokerageSideOrder(TradierOrderStatus.Open, executedWhileOpen))
-                    : SerializeOrders(CreateBrokerageSideOrder(TradierOrderStatus.Filled, 10m))));
+                    : SerializeOrders(CreateBrokerageSideOrder(nextStatus, nextExecuted))));
             var (brokerage, _, orderEvents) = CreateBrokerageWithCachedOpenOrder(restClient.Object);
 
             // Act
@@ -1197,11 +1202,8 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             InvokeCheckForFills(brokerage);
 
             // Assert
-            var appliedQuantity = orderEvents
-                .Where(x => x.Status == OrderStatus.PartiallyFilled || x.Status == OrderStatus.Filled)
-                .Sum(x => x.FillQuantity);
-            Assert.That(appliedQuantity, Is.EqualTo(10m));
-            Assert.That(orderEvents.Last().Status, Is.EqualTo(OrderStatus.Filled));
+            Assert.That(orderEvents.Select(x => x.Status), Is.EqualTo(expectedStatuses));
+            Assert.That(orderEvents.Select(x => x.FillQuantity), Is.EqualTo(expectedFillQuantities.Select(x => (decimal)x)));
         }
 
         // An order missing from the orders list is fetched on its own. The order of an accepted cancel has to report its
