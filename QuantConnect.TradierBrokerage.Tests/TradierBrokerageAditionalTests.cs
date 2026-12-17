@@ -38,7 +38,7 @@ using System.Threading.Tasks;
 
 namespace QuantConnect.Tests.Brokerages.Tradier
 {
-    [TestFixture]
+    [TestFixture, Parallelizable(ParallelScope.All)]
     public class TradierBrokerageAditionalTests
     {
         private const long BrokerageSideOrderId = 1234;
@@ -212,6 +212,24 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         }
 
         [Test]
+        public void DoesNotRetryUnauthorizedResponse()
+        {
+            var errors = new List<BrokerageMessageEvent>();
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>()))
+                .Returns(() => CreateResponse("Unauthorized Account: VA00000000", HttpStatusCode.Unauthorized));
+
+            var brokerage = CreateBrokerageWithRestClient(restClient.Object, errors);
+            var result = InvokeExecute<JObject>(brokerage, TradierApiRequestType.Standard, max: 3, resource: "accounts/VA00000000/balances");
+
+            Assert.IsNull(result);
+            Assert.AreEqual(1, errors.Count);
+            Assert.AreEqual("Unauthorized", errors[0].Code);
+            Assert.AreEqual("Tradier returned Unauthorized for GET accounts/VA00000000/balances. Response: Unauthorized Account: VA00000000", errors[0].Message);
+            restClient.Verify(x => x.Execute(It.IsAny<IRestRequest>()), Times.Once);
+        }
+
+        [Test]
         public void DoesNotBlockOtherRequestsWhileRetrying()
         {
             var errors = new List<BrokerageMessageEvent>();
@@ -247,7 +265,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         }
 
         // Live version of the test above, against the Tradier sandbox. Costs three sandbox requests and about four seconds.
-        [Test, Explicit("Requires Tradier sandbox credentials")]
+        [Test, Explicit("Requires Tradier sandbox credentials"), NonParallelizable]
         public void DoesNotBlockOtherRequestsWhileRetryingLive()
         {
             using var brokerage = CreateLiveBrokerage();
@@ -283,7 +301,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         // Sends 100 limit orders to the real API at the same time, far below the market so nothing fills, then cancels them.
         // Tradier allows 60 trading requests per minute and the plugin stays a bit below that: the first batch goes out at once and the rest wait for free slots,
         // with no 429 and no duplicate orders. Costs about 200 trading requests and 2 to 3 minutes.
-        [Test, Explicit("Places and cancels 100 orders in the Tradier sandbox")]
+        [Test, Explicit("Places and cancels 100 orders in the Tradier sandbox"), NonParallelizable]
         public void PlacesOrderBurstWithinTradingRateLimit()
         {
             var orderProvider = new OrderProvider();
@@ -331,7 +349,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.AreEqual(100, cancels.Count(x => x.Result), "not every order was cancelled");
         }
 
-        [Explicit("Places a buy order on the configured Tradier account and attempts to cancel it. Use paper mode to avoid real trades.")]
+        [Explicit("Places a buy order on the configured Tradier account and attempts to cancel it. Use paper mode to avoid real trades."), NonParallelizable]
         [TestCase(SecurityType.Equity)]
         [TestCase(SecurityType.Option)]
         public void PlaceOrderWhenTickerHasShareClassSubmitsOrder(SecurityType securityType)
