@@ -1627,6 +1627,10 @@ Interval	Data Available (Open)	Data Available (All)
              || ConvertStatus(updatedOrder.Status) != ConvertStatus(cachedOrder.Order.Status))
             {
                 var leanOrderStatus = ConvertStatus(updatedOrder.Status);
+                if (leanOrderStatus == OrderStatus.Submitted && updatedOrder.QuantityExecuted > cachedOrder.Order.QuantityExecuted)
+                {
+                    leanOrderStatus = OrderStatus.PartiallyFilled;
+                }
                 // get original QC order by brokerage id
                 if (!TryGetOrRemoveCrossZeroOrder(updatedOrder.Id.ToStringInvariant(), leanOrderStatus, out var qcOrder))
                 {

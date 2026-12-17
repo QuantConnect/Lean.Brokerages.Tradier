@@ -349,6 +349,62 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.AreEqual(100, cancels.Count(x => x.Result), "not every order was cancelled");
         }
 
+        [Test, Explicit("Places 100 one-share AAPL market orders on the configured Tradier account. Use paper mode to avoid real trades."), NonParallelizable]
+        public void PlaceOrderWhenMarketOrderFillsReportsEveryShareOnFillEvents()
+        {
+            // Arrange
+            var debuggingEnabled = Log.DebuggingEnabled;
+            Log.DebuggingEnabled = true;
+            var orderProvider = new OrderProvider();
+            var securityProvider = new SecurityProvider();
+            using var brokerage = CreateLiveBrokerage(orderProvider, securityProvider);
+            var orderEvents = new ConcurrentQueue<OrderEvent>();
+            using var orderClosed = new AutoResetEvent(false);
+            brokerage.OrdersStatusChanged += (_, events) =>
+            {
+                foreach (var orderEvent in events)
+                {
+                    orderEvents.Enqueue(orderEvent);
+                    if (orderEvent.Status.IsClosed())
+                    {
+                        orderClosed.Set();
+                    }
+                }
+            };
+            var position = brokerage.GetAccountHoldings().Where(x => x.Symbol.Value.Equals("AAPL")).Sum(x => x.Quantity);
+            Assume.That(position, Is.GreaterThanOrEqualTo(0m), "AAPL is short on the account");
+            var security = securityProvider.GetSecurity(Symbols.AAPL);
+            List<Order> orders = [];
+
+            // Act
+            try
+            {
+                for (var i = 0; i < 100; i++)
+                {
+                    var isBuy = i % 2 == 0;
+                    security.Holdings.SetHoldings(100m, isBuy ? position : position + 1);
+                    var order = new MarketOrder(Symbols.AAPL, isBuy ? 1m : -1m, DateTime.UtcNow);
+                    orderProvider.Add(order);
+                    orders.Add(order);
+                    Assert.That(brokerage.PlaceOrder(order), Is.True, $"order {order.Id} was not placed");
+                    Assert.That(orderClosed.WaitOne(TimeSpan.FromSeconds(30)), Is.True, $"order {order.Id} did not close in 30 s");
+                }
+            }
+            finally
+            {
+                Log.DebuggingEnabled = debuggingEnabled;
+            }
+
+            // Assert
+            foreach (var order in orders)
+            {
+                var appliedQuantity = orderEvents
+                    .Where(x => x.OrderId == order.Id && (x.Status == OrderStatus.PartiallyFilled || x.Status == OrderStatus.Filled))
+                    .Sum(x => x.FillQuantity);
+                Assert.That(appliedQuantity, Is.EqualTo(order.Quantity), $"order {order.Id}");
+            }
+        }
+
         [Explicit("Places a buy order on the configured Tradier account and attempts to cancel it. Use paper mode to avoid real trades."), NonParallelizable]
         [TestCase(SecurityType.Equity)]
         [TestCase(SecurityType.Option)]
@@ -1121,6 +1177,31 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.AreEqual(expectedFinalStatus, orderEvents[1].Status);
             Assert.AreEqual(0m, orderEvents[1].FillQuantity);
             Assert.IsFalse(GetCachedOpenOrders(brokerage).Contains(BrokerageSideOrderId));
+        }
+
+        [TestCase(10)]
+        [TestCase(4)]
+        public void CheckForFillsWhenOpenOrderHasExecutedSharesReportsThemOnFillEvents(decimal executedWhileOpen)
+        {
+            // Arrange
+            var polls = 0;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET)))
+                .Returns(() => CreateResponse(Interlocked.Increment(ref polls) == 1
+                    ? SerializeOrders(CreateBrokerageSideOrder(TradierOrderStatus.Open, executedWhileOpen))
+                    : SerializeOrders(CreateBrokerageSideOrder(TradierOrderStatus.Filled, 10m))));
+            var (brokerage, _, orderEvents) = CreateBrokerageWithCachedOpenOrder(restClient.Object);
+
+            // Act
+            InvokeCheckForFills(brokerage);
+            InvokeCheckForFills(brokerage);
+
+            // Assert
+            var appliedQuantity = orderEvents
+                .Where(x => x.Status == OrderStatus.PartiallyFilled || x.Status == OrderStatus.Filled)
+                .Sum(x => x.FillQuantity);
+            Assert.That(appliedQuantity, Is.EqualTo(10m));
+            Assert.That(orderEvents.Last().Status, Is.EqualTo(OrderStatus.Filled));
         }
 
         // An order missing from the orders list is fetched on its own. The order of an accepted cancel has to report its
