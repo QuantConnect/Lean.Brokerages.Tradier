@@ -38,7 +38,7 @@ using System.Threading.Tasks;
 
 namespace QuantConnect.Tests.Brokerages.Tradier
 {
-    [TestFixture]
+    [TestFixture, Parallelizable(ParallelScope.All)]
     public class TradierBrokerageAditionalTests
     {
         private const long BrokerageSideOrderId = 1234;
