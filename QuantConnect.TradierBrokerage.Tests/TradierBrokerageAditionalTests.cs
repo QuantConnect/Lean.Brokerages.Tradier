@@ -353,11 +353,10 @@ namespace QuantConnect.Tests.Brokerages.Tradier
         public void PlaceOrderWhenMarketOrderFillsReportsEveryShareOnFillEvents()
         {
             // Arrange
-            var debuggingEnabled = Log.DebuggingEnabled;
-            Log.DebuggingEnabled = true;
             var orderProvider = new OrderProvider();
             var securityProvider = new SecurityProvider();
             using var brokerage = CreateLiveBrokerage(orderProvider, securityProvider);
+            Assume.That(GetPrivateField<bool>(typeof(TradierBrokerage), brokerage, "_useSandbox"), Is.True, "places orders on the paper account only");
             var orderEvents = new ConcurrentQueue<OrderEvent>();
             using var orderClosed = new AutoResetEvent(false);
             brokerage.OrdersStatusChanged += (_, events) =>
@@ -375,6 +374,8 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assume.That(position, Is.GreaterThanOrEqualTo(0m), "AAPL is short on the account");
             var security = securityProvider.GetSecurity(Symbols.AAPL);
             List<Order> orders = [];
+            var debuggingEnabled = Log.DebuggingEnabled;
+            Log.DebuggingEnabled = true;
 
             // Act
             try
