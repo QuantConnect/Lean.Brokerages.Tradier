@@ -210,23 +210,22 @@ namespace QuantConnect.Brokerages.Tradier
                         $"Error: {raw.ErrorMessage}. " +
                         $"Response: {raw.Content}");
 
-                    var description = raw.Content;
+                    var isAccessDenied = raw.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
 
                     // fault errors, e.g. {"fault":{"faultstring":"Datastore Error","detail":{...}}}
                     if (raw.Content.Contains("\"fault\""))
                     {
                         var fault = JsonConvert.DeserializeObject<TradierFaultContainer>(raw.Content);
-                        description = fault?.Fault?.Description ?? raw.Content;
-                    }
+                        var description = fault?.Fault?.Description ?? raw.Content;
 
-                    // fail fast only on non-retryable authentication faults (e.g. "Invalid Access Token");
-                    // transient backend faults (e.g. "Datastore Error") fall through to the retry logic below
-                    if (raw.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
-                        || description.Contains("Access Token", StringComparison.OrdinalIgnoreCase))
-                    {
-                        OnMessage(new BrokerageMessageEvent(BrokerageMessageType.Error, "TradierFault", description));
+                        // fail fast only on non-retryable authentication faults (e.g. "Invalid Access Token");
+                        // transient backend faults (e.g. "Datastore Error") fall through to the retry logic below
+                        if (isAccessDenied || description.Contains("Access Token", StringComparison.OrdinalIgnoreCase))
+                        {
+                            OnMessage(new BrokerageMessageEvent(BrokerageMessageType.Error, "TradierFault", description));
 
-                        return default(T);
+                            return default(T);
+                        }
                     }
 
                     // this happens when we try to cancel a filled or cancelled order
@@ -259,7 +258,7 @@ namespace QuantConnect.Brokerages.Tradier
                         return new T();
                     }
 
-                    if (attempt < max)
+                    if (attempt < max && !isAccessDenied)
                     {
                         Log.Trace(method + "(2): Attempting again...");
                         continue;
@@ -279,9 +278,10 @@ namespace QuantConnect.Brokerages.Tradier
                     var tradierUnavailable = raw.StatusCode == 0 || (int)raw.StatusCode >= 500;
                     var messageType = tradierUnavailable ? GetOutageMessageType(purpose) : BrokerageMessageType.Error;
 
+                    var retries = isAccessDenied ? string.Empty : $" and the request still failed after {max} retries";
+
                     OnMessage(new BrokerageMessageEvent(messageType, raw.StatusCode.ToStringInvariant(),
-                        $"Tradier returned {raw.StatusCode} for {request.Method} {request.Resource} and the request " +
-                        $"still failed after {max} retries. {detail}"));
+                        $"Tradier returned {raw.StatusCode} for {request.Method} {request.Resource}{retries}. {detail}"));
 
                     return default(T);
                 }

@@ -194,7 +194,6 @@ namespace QuantConnect.Tests.Brokerages.Tradier
 
         [TestCase("{\"fault\":{\"faultstring\":\"Invalid Access Token\",\"detail\":{\"errorcode\":\"keymanagement.service.invalid_access_token\"}}}", HttpStatusCode.Unauthorized)]
         [TestCase("{\"fault\":{\"faultstring\":\"Access Token expired\",\"detail\":{\"errorcode\":\"keymanagement.service.access_token_expired\"}}}", HttpStatusCode.InternalServerError)]
-        [TestCase("Unauthorized Account: VA00000000", HttpStatusCode.Unauthorized)]
         public void FailsFastOnAuthenticationFault(string faultBody, HttpStatusCode statusCode)
         {
             var errors = new List<BrokerageMessageEvent>();
@@ -209,6 +208,24 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.IsNull(result);
             Assert.AreEqual(1, errors.Count);
             Assert.AreEqual("TradierFault", errors[0].Code);
+            restClient.Verify(x => x.Execute(It.IsAny<IRestRequest>()), Times.Once);
+        }
+
+        [Test]
+        public void DoesNotRetryUnauthorizedResponse()
+        {
+            var errors = new List<BrokerageMessageEvent>();
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>()))
+                .Returns(() => CreateResponse("Unauthorized Account: VA00000000", HttpStatusCode.Unauthorized));
+
+            var brokerage = CreateBrokerageWithRestClient(restClient.Object, errors);
+            var result = InvokeExecute<JObject>(brokerage, TradierApiRequestType.Standard, max: 3, resource: "accounts/VA00000000/balances");
+
+            Assert.IsNull(result);
+            Assert.AreEqual(1, errors.Count);
+            Assert.AreEqual("Unauthorized", errors[0].Code);
+            Assert.AreEqual("Tradier returned Unauthorized for GET accounts/VA00000000/balances. Response: Unauthorized Account: VA00000000", errors[0].Message);
             restClient.Verify(x => x.Execute(It.IsAny<IRestRequest>()), Times.Once);
         }
 
