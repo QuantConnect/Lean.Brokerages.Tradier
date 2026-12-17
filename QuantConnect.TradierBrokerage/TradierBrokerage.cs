@@ -201,6 +201,10 @@ namespace QuantConnect.Brokerages.Tradier
                 //Send the request:
                 var raw = RestClient.Execute(request);
                 rawContent = raw.Content;
+                if (Log.DebuggingEnabled)
+                {
+                    Log.Debug($"{method}(): {request.Method} {(int)raw.StatusCode} {raw.Content}");
+                }
 
                 if (!raw.IsSuccessful)
                 {
