@@ -58,7 +58,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 new TestCaseData(new MarketOrderTestParameters(Symbols.AAPL, properties: orderProperties)).SetName("MarketOrder"),
                 new TestCaseData(new LimitOrderTestParameters(Symbols.AAPL, 1000m, 0.01m, properties: orderProperties)).SetName("LimitOrder"),
                 new TestCaseData(new StopMarketOrderTestParameters(Symbols.AAPL, 1000m, 100m, properties: orderProperties)).SetName("StopMarketOrder"),
-                new TestCaseData(new StopLimitOrderTestParameters(Symbols.AAPL, 1000m, 100m, properties: orderProperties)).SetName("StopLimitOrder")
+                new TestCaseData(new CustomStopLimitOrderTestParameters(Symbols.AAPL, 1000m, 100m, properties: orderProperties)).SetName("StopLimitOrder")
             };
         }
 
