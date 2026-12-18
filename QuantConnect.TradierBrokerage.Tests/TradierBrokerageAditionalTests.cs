@@ -1968,22 +1968,114 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             }
         }
 
-        [Test]
-        public void GetOpenOrdersSkipsFullyExecutedOpenOrder()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void GetOpenOrdersExcludesFullyExecutedStartupOrderFromExternalOrderReplay(bool pollBeforeGetOpenOrders)
         {
-            var fullyExecutedOpen = CreateBrokerageSideOrder(TradierOrderStatus.Open, quantityExecuted: 10m);
-            fullyExecutedOpen.Quantity = 10m;
-            fullyExecutedOpen.RemainingQuantity = 0m;
+            TestGlobals.Initialize();
+            var startupOrder = CreateBrokerageSideOrder(TradierOrderStatus.Open, quantityExecuted: 10m);
+            startupOrder.Quantity = 10m;
+            startupOrder.RemainingQuantity = 0m;
+            startupOrder.TransactionDate = DateTime.UtcNow.AddHours(1);
+
+            TradierOrder[] currentOrders = [startupOrder];
             var restClient = new Mock<IRestClient>();
             restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET)))
-                .Returns(() => CreateResponse(SerializeOrders(fullyExecutedOpen)));
+                .Returns(() => CreateResponse(SerializeOrders(currentOrders)));
 
-            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+            var algorithm = new AlgorithmStub();
+            algorithm.SetLiveMode(true);
+            algorithm.SetDateTime(new DateTime(2026, 12, 17, 15, 0, 0));
+            algorithm.SetCash(100000m);
+            var messageHandler = new Mock<IBrokerageMessageHandler>();
+            messageHandler.Setup(x => x.HandleOrder(It.IsAny<NewBrokerageOrderNotificationEventArgs>())).Returns(true);
+            algorithm.BrokerageMessageHandler = messageHandler.Object;
+            var security = algorithm.AddEquity("SPY");
+            security.SetMarketPrice(new TradeBar(algorithm.UtcTime, security.Symbol, 123.45m, 123.45m, 123.45m, 123.45m, 100));
+            algorithm.SetFinishedWarmingUp();
 
-            var openOrders = brokerage.GetOpenOrders();
+            var brokerage = CreateBrokerageWithOrderTracking(null, restClient.Object);
+            List<OrderEvent> brokerageEvents = [];
+            brokerage.OrdersStatusChanged += (_, events) => { lock (brokerageEvents) { brokerageEvents.AddRange(events); } };
+            List<string> offeredBrokerIds = [];
+            brokerage.NewBrokerageOrderNotification += (_, e) => { lock (offeredBrokerIds) { offeredBrokerIds.Add(e.Order.BrokerId.Single()); } };
 
-            CollectionAssert.IsEmpty(openOrders);
-            Assert.IsEmpty(GetCachedOpenOrders(brokerage));
+            var transactionHandler = new BrokerageTransactionHandler();
+            SetPrivateField(typeof(TradierBrokerage), brokerage, "_orderProvider", transactionHandler);
+            SetPrivateField(typeof(TradierBrokerage), brokerage, "_securityProvider", algorithm.Portfolio);
+            try
+            {
+                var pendingOrderIDs = GetPrivateField<UnknownOrderIds>(typeof(TradierBrokerage), brokerage, "_unknownTradierOrderIDs");
+                if (pollBeforeGetOpenOrders)
+                {
+                    InvokeCheckForFills(brokerage);
+                    Assert.That(pendingOrderIDs.ToHashSet(), Contains.Item(startupOrder.Id));
+                }
+
+                // Follow Lean's startup order: GetOpenOrders, load holdings, then initialize the transaction handler
+                var openOrders = brokerage.GetOpenOrders();
+                CollectionAssert.IsEmpty(openOrders);
+                Assert.IsEmpty(GetCachedOpenOrders(brokerage));
+                security.Holdings.SetHoldings(123.45m, 10m);
+
+                transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+                algorithm.Transactions.SetOrderProcessor(transactionHandler);
+
+                InvokeCheckForFills(brokerage);
+
+                var startupFilled = CreateBrokerageSideOrder(TradierOrderStatus.Filled, quantityExecuted: 10m);
+                startupFilled.Quantity = 10m;
+                startupFilled.RemainingQuantity = 0m;
+                startupFilled.TransactionDate = startupOrder.TransactionDate;
+                currentOrders = [startupFilled];
+                InvokeCheckForFills(brokerage);
+
+                if (pollBeforeGetOpenOrders)
+                {
+                    Assert.IsTrue(SpinWait.SpinUntil(() => pendingOrderIDs.ToHashSet().Count == 0, TimeSpan.FromSeconds(30)),
+                        "Queued unknown-order verification never completed");
+                }
+                else
+                {
+                    Assert.IsEmpty(pendingOrderIDs.ToHashSet());
+                }
+
+                lock (offeredBrokerIds)
+                {
+                    CollectionAssert.IsEmpty(offeredBrokerIds);
+                }
+                lock (brokerageEvents)
+                {
+                    CollectionAssert.IsEmpty(brokerageEvents);
+                }
+                Assert.That(algorithm.Portfolio[security.Symbol].Quantity, Is.EqualTo(10m));
+
+                // A genuinely new external order placed after startup is still offered and booked
+                var newExternalOrder = CreateBrokerageSideOrder(TradierOrderStatus.Open, quantityExecuted: 5m);
+                newExternalOrder.Id = startupOrder.Id + 1;
+                newExternalOrder.Quantity = 5m;
+                newExternalOrder.RemainingQuantity = 0m;
+                newExternalOrder.TransactionDate = DateTime.UtcNow.AddHours(1);
+                currentOrders = [startupFilled, newExternalOrder];
+                InvokeCheckForFills(brokerage);
+
+                Assert.IsTrue(SpinWait.SpinUntil(() => algorithm.Portfolio[security.Symbol].Quantity == 15m && pendingOrderIDs.ToHashSet().Count == 0,
+                        TimeSpan.FromSeconds(30)),
+                    $"Expected portfolio quantity 15 after accepting new external order, actual {algorithm.Portfolio[security.Symbol].Quantity}");
+                lock (offeredBrokerIds)
+                {
+                    CollectionAssert.AreEqual(new[] { newExternalOrder.Id.ToStringInvariant() }, offeredBrokerIds);
+                }
+                lock (brokerageEvents)
+                {
+                    Assert.That(brokerageEvents.Select(x => (x.Status, x.FillQuantity)).ToArray(),
+                        Is.EqualTo(new[] { (OrderStatus.Submitted, 0m), (OrderStatus.Filled, 5m) }));
+                }
+            }
+            finally
+            {
+                transactionHandler.Exit();
+            }
         }
 
         [TestCase(10, TradierOrderDirection.Buy, new[] { TradierOrderStatus.Open, TradierOrderStatus.Filled }, new[] { 10, 10 })]

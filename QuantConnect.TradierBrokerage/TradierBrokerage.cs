@@ -871,9 +871,17 @@ Interval	Data Available (Open)	Data Available (All)
             List<long> unsupportedOrderIDs = [];
             foreach (var openOrder in openOrders)
             {
+                var wasOpen = OrderIsOpen(openOrder);
                 NormalizeExecutingOrderStatus(openOrder);
                 if (!OrderIsOpen(openOrder))
                 {
+                    if (wasOpen)
+                    {
+                        lock (_fillLock)
+                        {
+                            _filledTradierOrderIDs.Add(openOrder.Id);
+                        }
+                    }
                     continue;
                 }
 
@@ -1457,8 +1465,9 @@ Interval	Data Available (Open)	Data Available (All)
                                 {
                                     foreach (var stillUnknownOrderID in stillUnknownOrderIDs)
                                     {
-                                        // a placement that finished since the poll flagged it has the id cached or on its Lean order by now
+                                        // a placement or startup order finished since the poll flagged it has the id cached, marked filled, or on its Lean order by now
                                         if (_cachedOpenOrdersByTradierOrderID.ContainsKey(stillUnknownOrderID)
+                                            || _filledTradierOrderIDs.Contains(stillUnknownOrderID)
                                             || !_orderProvider.GetOrdersByBrokerageId(stillUnknownOrderID).IsNullOrEmpty())
                                         {
                                             continue;
