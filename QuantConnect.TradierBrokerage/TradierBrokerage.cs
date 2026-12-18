@@ -893,7 +893,14 @@ Interval	Data Available (Open)	Data Available (All)
                 }
 
                 // make sure our internal collection is up to date as well
-                UpdateCachedOpenOrder(openOrder.Id, openOrder);
+                if (_cachedOpenOrdersByTradierOrderID.TryGetValue(openOrder.Id, out var cachedOpenOrder))
+                {
+                    cachedOpenOrder.Order = openOrder;
+                }
+                else
+                {
+                    _cachedOpenOrdersByTradierOrderID[openOrder.Id] = new TradierCachedOpenOrder(openOrder, restoredFromOpenOrders: true);
+                }
                 orders.Add(leanOrder);
             }
 
@@ -1641,7 +1648,7 @@ Interval	Data Available (Open)	Data Available (All)
                 return false;
             }
 
-            NormalizeExecutingOrderStatus(updatedOrder);
+            NormalizeExecutingOrderStatus(updatedOrder, cachedOrder.RestoredFromOpenOrders);
 
             // Lean only applies fills carried by a fill status, so a closed order that executed part of its quantity
             // has to report that fill before its final status
@@ -1757,14 +1764,15 @@ Interval	Data Available (Open)	Data Available (All)
             return true;
         }
 
-        private void NormalizeExecutingOrderStatus(TradierOrder order)
+        private void NormalizeExecutingOrderStatus(TradierOrder order, bool keepOpenUntilFilled = false)
         {
             if ((order.Status is not (TradierOrderStatus.Open or TradierOrderStatus.Submitted)) || order.QuantityExecuted <= 0)
             {
                 return;
             }
 
-            if (order.RemainingQuantity > 0)
+            // Orders restored by GetOpenOrders stay open until Tradier confirms Filled so a poll before Lean subscribes to order events cannot evict them
+            if (order.RemainingQuantity > 0 || keepOpenUntilFilled)
             {
                 order.Status = TradierOrderStatus.PartiallyFilled;
                 return;
@@ -2354,11 +2362,13 @@ Interval	Data Available (Open)	Data Available (All)
         {
             public bool EmittedOrderFee;
             public bool CancelPending;
+            public readonly bool RestoredFromOpenOrders;
             public TradierOrder Order;
 
-            public TradierCachedOpenOrder(TradierOrder order)
+            public TradierCachedOpenOrder(TradierOrder order, bool restoredFromOpenOrders = false)
             {
                 Order = order;
+                RestoredFromOpenOrders = restoredFromOpenOrders;
             }
 
             /// <summary>
