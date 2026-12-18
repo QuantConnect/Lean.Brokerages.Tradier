@@ -104,6 +104,8 @@ namespace QuantConnect.Brokerages.Tradier
         private readonly object _fillLock = new object();
         private readonly DateTime _initializationDateTime = DateTime.Now;
         private ConcurrentDictionary<long, TradierCachedOpenOrder> _cachedOpenOrdersByTradierOrderID;
+        [ThreadStatic]
+        private static OrderEvent _suppressedCrossZeroOrderEvent;
 
         // this is used to block reentrance when doing look ups for orders with IDs we don't have cached
         private readonly HashSet<long> _reentranceGuardByTradierOrderID = new HashSet<long>();
@@ -867,8 +869,22 @@ Interval	Data Available (Open)	Data Available (All)
             }
 
             List<long> unsupportedOrderIDs = [];
-            foreach (var openOrder in openOrders.Where(OrderIsOpen))
+            foreach (var openOrder in openOrders)
             {
+                var wasOpen = OrderIsOpen(openOrder);
+                NormalizeExecutingOrderStatus(openOrder);
+                if (!OrderIsOpen(openOrder))
+                {
+                    if (wasOpen)
+                    {
+                        lock (_fillLock)
+                        {
+                            _filledTradierOrderIDs.Add(openOrder.Id);
+                        }
+                    }
+                    continue;
+                }
+
                 // skipped orders stay out of the cache too, else the fill polling would look for a Lean order that doesn't exist
                 if (!TryConvertOrder(openOrder, out var leanOrder))
                 {
@@ -877,7 +893,14 @@ Interval	Data Available (Open)	Data Available (All)
                 }
 
                 // make sure our internal collection is up to date as well
-                UpdateCachedOpenOrder(openOrder.Id, openOrder);
+                if (_cachedOpenOrdersByTradierOrderID.TryGetValue(openOrder.Id, out var cachedOpenOrder))
+                {
+                    cachedOpenOrder.Order = openOrder;
+                }
+                else
+                {
+                    _cachedOpenOrdersByTradierOrderID[openOrder.Id] = new TradierCachedOpenOrder(openOrder, restoredFromOpenOrders: true);
+                }
                 orders.Add(leanOrder);
             }
 
@@ -1155,6 +1178,20 @@ Interval	Data Available (Open)	Data Available (All)
         }
 
         /// <summary>
+        /// Event invocator for the OrderFilled event
+        /// </summary>
+        /// <param name="e">The order event</param>
+        protected override void OnOrderEvent(OrderEvent e)
+        {
+            if (ReferenceEquals(e, _suppressedCrossZeroOrderEvent))
+            {
+                return;
+            }
+
+            base.OnOrderEvent(e);
+        }
+
+        /// <summary>
         /// Places an order using the Tradier brokerage and returns the response.
         /// </summary>
         /// <param name="order">The request object containing details of the order to be placed.</param>
@@ -1320,10 +1357,11 @@ Interval	Data Available (Open)	Data Available (All)
                     if (hasUpdatedOrder)
                     {
                         // determine if the order has been updated and produce fills accordingly
-                        ProcessPotentiallyUpdatedOrder(cachedOrder.Value, updatedOrder);
-
-                        // if the order is still open, update the cached value
-                        if (!OrderIsClosed(updatedOrder)) UpdateCachedOpenOrder(cachedOrder.Key, updatedOrder);
+                        if (ProcessPotentiallyUpdatedOrder(cachedOrder.Value, updatedOrder) && !OrderIsClosed(updatedOrder))
+                        {
+                            // if the order is still open, update the cached value
+                            UpdateCachedOpenOrder(cachedOrder.Key, updatedOrder);
+                        }
                         continue;
                     }
 
@@ -1353,14 +1391,15 @@ Interval	Data Available (Open)	Data Available (All)
 
                             lock (_fillLock)
                             {
-                                if (!_cachedOpenOrdersByTradierOrderID.TryGetValue(cachedOrderLocal.Key, out var currentCachedOrder)
-                                    || updatedOrderLocal.QuantityExecuted < currentCachedOrder.Order.QuantityExecuted)
+                                if (!_cachedOpenOrdersByTradierOrderID.TryGetValue(cachedOrderLocal.Key, out var currentCachedOrder))
                                 {
                                     return;
                                 }
 
-                                ProcessPotentiallyUpdatedOrder(currentCachedOrder, updatedOrderLocal);
-                                if (!OrderIsClosed(updatedOrderLocal)) UpdateCachedOpenOrder(cachedOrderLocal.Key, updatedOrderLocal);
+                                if (ProcessPotentiallyUpdatedOrder(currentCachedOrder, updatedOrderLocal) && !OrderIsClosed(updatedOrderLocal))
+                                {
+                                    UpdateCachedOpenOrder(cachedOrderLocal.Key, updatedOrderLocal);
+                                }
                             }
                         }
                         catch (Exception err)
@@ -1433,8 +1472,9 @@ Interval	Data Available (Open)	Data Available (All)
                                 {
                                     foreach (var stillUnknownOrderID in stillUnknownOrderIDs)
                                     {
-                                        // a placement that finished since the poll flagged it has the id cached or on its Lean order by now
+                                        // a placement or startup order finished since the poll flagged it has the id cached, marked filled, or on its Lean order by now
                                         if (_cachedOpenOrdersByTradierOrderID.ContainsKey(stillUnknownOrderID)
+                                            || _filledTradierOrderIDs.Contains(stillUnknownOrderID)
                                             || !_orderProvider.GetOrdersByBrokerageId(stillUnknownOrderID).IsNullOrEmpty())
                                         {
                                             continue;
@@ -1595,15 +1635,21 @@ Interval	Data Available (Open)	Data Available (All)
             { Status = OrderStatus.Submitted });
 
             // this drops the order from the cache if it's closed
-            ProcessPotentiallyUpdatedOrder(cachedOrder, brokerageSideOrder);
-            if (!isClosed)
+            if (ProcessPotentiallyUpdatedOrder(cachedOrder, brokerageSideOrder) && !OrderIsClosed(brokerageSideOrder))
             {
                 cachedOrder.Order = brokerageSideOrder;
             }
         }
 
-        private void ProcessPotentiallyUpdatedOrder(TradierCachedOpenOrder cachedOrder, TradierOrder updatedOrder)
+        private bool ProcessPotentiallyUpdatedOrder(TradierCachedOpenOrder cachedOrder, TradierOrder updatedOrder)
         {
+            if (updatedOrder.QuantityExecuted < cachedOrder.Order.QuantityExecuted)
+            {
+                return false;
+            }
+
+            NormalizeExecutingOrderStatus(updatedOrder, cachedOrder.RestoredFromOpenOrders);
+
             // Lean only applies fills carried by a fill status, so a closed order that executed part of its quantity
             // has to report that fill before its final status
             if (OrderIsClosed(updatedOrder) && updatedOrder.Status != TradierOrderStatus.Filled
@@ -1669,16 +1715,40 @@ Interval	Data Available (Open)	Data Available (All)
                         new OrderFeeParameters(security, qcOrder));
                 }
 
-                if (leanOrderStatus == OrderStatus.Filled && cachedOrder.CancelPending
-                    && TryGetUpdateCrossZeroOrderQuantity(qcOrder, out var placedQuantity) && placedQuantity != qcOrder.Quantity)
+                var isCrossZeroClosingLeg = leanOrderStatus == OrderStatus.Filled
+                    && (!TryGetUpdateCrossZeroOrderQuantity(qcOrder, out var placedQuantity) || placedQuantity != qcOrder.Quantity);
+                var handledCrossZero = false;
+                if (isCrossZeroClosingLeg && cachedOrder.CancelPending)
                 {
-                    fill.Status = OrderStatus.PartiallyFilled;
-                    OnOrderEvent(fill);
+                    if (fill.FillQuantity != 0)
+                    {
+                        fill.Status = OrderStatus.PartiallyFilled;
+                        OnOrderEvent(fill);
+                    }
                     fill = new OrderEvent(qcOrder, DateTime.UtcNow, OrderFee.Zero, "Tradier Order Event") { Status = OrderStatus.Canceled };
+                    handledCrossZero = TryHandleRemainingCrossZeroOrder(qcOrder, fill);
+                }
+                else if (isCrossZeroClosingLeg && fill.FillQuantity == 0)
+                {
+                    // The closing fill was already emitted while Tradier still reported the order as open;
+                    // suppress the duplicate PartiallyFilled event while still releasing the opening leg.
+                    _suppressedCrossZeroOrderEvent = fill;
+                    try
+                    {
+                        handledCrossZero = TryHandleRemainingCrossZeroOrder(qcOrder, fill);
+                    }
+                    finally
+                    {
+                        _suppressedCrossZeroOrderEvent = null;
+                    }
+                }
+                else
+                {
+                    // if we filled the order and have another contingent order waiting, submit it
+                    handledCrossZero = TryHandleRemainingCrossZeroOrder(qcOrder, fill);
                 }
 
-                // if we filled the order and have another contingent order waiting, submit it
-                if (!TryHandleRemainingCrossZeroOrder(qcOrder, fill))
+                if (!handledCrossZero)
                 {
                     OnOrderEvent(fill);
                 }
@@ -1690,6 +1760,29 @@ Interval	Data Available (Open)	Data Available (All)
                 _filledTradierOrderIDs.Add(updatedOrder.Id);
                 _cachedOpenOrdersByTradierOrderID.TryRemove(updatedOrder.Id, out _);
             }
+
+            return true;
+        }
+
+        private void NormalizeExecutingOrderStatus(TradierOrder order, bool keepOpenUntilFilled = false)
+        {
+            if ((order.Status is not (TradierOrderStatus.Open or TradierOrderStatus.Submitted)) || order.QuantityExecuted <= 0)
+            {
+                return;
+            }
+
+            // Orders restored by GetOpenOrders stay open until Tradier confirms Filled so a poll before Lean subscribes to order events cannot evict them
+            if (order.RemainingQuantity > 0 || keepOpenUntilFilled)
+            {
+                order.Status = TradierOrderStatus.PartiallyFilled;
+                return;
+            }
+
+            // Keep a cross-zero closing leg open until Tradier confirms Filled so a cancel accepted before then still suppresses the opening leg
+            var qcOrder = _orderProvider?.GetOrdersByBrokerageId(order.Id)?.SingleOrDefault();
+            var isCrossZeroClosingLeg = qcOrder != null
+                && (!TryGetUpdateCrossZeroOrderQuantity(qcOrder, out var placedQuantity) || placedQuantity != qcOrder.Quantity);
+            order.Status = isCrossZeroClosingLeg ? TradierOrderStatus.PartiallyFilled : TradierOrderStatus.Filled;
         }
 
         private void UpdateCachedOpenOrder(long key, TradierOrder updatedOrder)
@@ -2269,11 +2362,13 @@ Interval	Data Available (Open)	Data Available (All)
         {
             public bool EmittedOrderFee;
             public bool CancelPending;
+            public readonly bool RestoredFromOpenOrders;
             public TradierOrder Order;
 
-            public TradierCachedOpenOrder(TradierOrder order)
+            public TradierCachedOpenOrder(TradierOrder order, bool restoredFromOpenOrders = false)
             {
                 Order = order;
+                RestoredFromOpenOrders = restoredFromOpenOrders;
             }
 
             /// <summary>
