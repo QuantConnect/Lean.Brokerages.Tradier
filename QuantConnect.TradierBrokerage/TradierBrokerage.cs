@@ -869,8 +869,14 @@ Interval	Data Available (Open)	Data Available (All)
             }
 
             List<long> unsupportedOrderIDs = [];
-            foreach (var openOrder in openOrders.Where(OrderIsOpen))
+            foreach (var openOrder in openOrders)
             {
+                NormalizeExecutingOrderStatus(openOrder);
+                if (!OrderIsOpen(openOrder))
+                {
+                    continue;
+                }
+
                 // skipped orders stay out of the cache too, else the fill polling would look for a Lean order that doesn't exist
                 if (!TryConvertOrder(openOrder, out var leanOrder))
                 {
@@ -1095,32 +1101,10 @@ Interval	Data Available (Open)	Data Available (All)
             _cancelledQcOrderIDs.Add(order.Id);
 
             var cancelRequested = false;
-            foreach (var orderID in order.BrokerId.ToList())
+            foreach (var orderID in order.BrokerId)
             {
                 var id = Parse.Long(orderID);
-                var registeredCancel = _cachedOpenOrdersByTradierOrderID.TryGetValue(id, out var tradierOrder)
-                    && tradierOrder.TryBeginCancel();
-
-                TradierOrderResponse response;
-                string rawContent;
-                var cancelAccepted = false;
-                try
-                {
-                    response = CancelOrder(id, out rawContent);
-                    cancelAccepted = response != null && response.Errors.Errors.IsNullOrEmpty() && response.Order?.Status == "ok";
-                }
-                finally
-                {
-                    if (registeredCancel || (cancelAccepted && _cachedOpenOrdersByTradierOrderID.TryGetValue(id, out tradierOrder)))
-                    {
-                        tradierOrder.CompleteCancel(registeredCancel, cancelAccepted, out var pendingCrossZeroOrder, out var cancelOpeningLeg);
-                        if (pendingCrossZeroOrder != null)
-                        {
-                            ResolvePendingCrossZeroClosingLeg(id, pendingCrossZeroOrder, cancelOpeningLeg);
-                        }
-                    }
-                }
-
+                var response = CancelOrder(id, out var rawContent);
                 if (response == null)
                 {
                     // the filled closing part of an order crossing zero mustn't keep its opening part from being canceled
@@ -1131,6 +1115,11 @@ Interval	Data Available (Open)	Data Available (All)
                     return false;
                 }
                 cancelRequested = true;
+                if (response.Errors.Errors.IsNullOrEmpty() && response.Order.Status == "ok"
+                    && _cachedOpenOrdersByTradierOrderID.TryGetValue(id, out var tradierOrder))
+                {
+                    tradierOrder.CancelPending = true;
+                }
             }
 
             return cancelRequested;
@@ -1643,10 +1632,7 @@ Interval	Data Available (Open)	Data Available (All)
                 return false;
             }
 
-            if ((updatedOrder.Status is TradierOrderStatus.Open or TradierOrderStatus.Submitted) && updatedOrder.QuantityExecuted > 0)
-            {
-                updatedOrder.Status = updatedOrder.RemainingQuantity == 0 ? TradierOrderStatus.Filled : TradierOrderStatus.PartiallyFilled;
-            }
+            NormalizeExecutingOrderStatus(updatedOrder);
 
             // Lean only applies fills carried by a fill status, so a closed order that executed part of its quantity
             // has to report that fill before its final status
@@ -1713,46 +1699,47 @@ Interval	Data Available (Open)	Data Available (All)
                         new OrderFeeParameters(security, qcOrder));
                 }
 
-                if (leanOrderStatus == OrderStatus.Filled
-                    && TryGetUpdateCrossZeroOrderQuantity(qcOrder, out var placedQuantity) && placedQuantity != qcOrder.Quantity)
+                var isCrossZeroClosingLeg = leanOrderStatus == OrderStatus.Filled
+                    && (!TryGetUpdateCrossZeroOrderQuantity(qcOrder, out var placedQuantity) || placedQuantity != qcOrder.Quantity);
+                var handledCrossZero = false;
+                if (isCrossZeroClosingLeg && cachedOrder.CancelPending)
                 {
-                    cachedOrder.Order = updatedOrder;
-                    _filledTradierOrderIDs.Add(updatedOrder.Id);
-
                     if (fill.FillQuantity != 0)
                     {
                         fill.Status = OrderStatus.PartiallyFilled;
                         OnOrderEvent(fill);
                     }
-
-                    switch (cachedOrder.DecideClosingLeg(qcOrder))
-                    {
-                        case CrossZeroClosingDecision.CancelOpeningLeg:
-                            ResolvePendingCrossZeroClosingLeg(updatedOrder.Id, qcOrder, cancelOpeningLeg: true);
-                            break;
-
-                        case CrossZeroClosingDecision.ReleaseOpeningLeg:
-                            ResolvePendingCrossZeroClosingLeg(updatedOrder.Id, qcOrder, cancelOpeningLeg: false);
-                            break;
-                    }
-
-                    return true;
+                    fill = new OrderEvent(qcOrder, DateTime.UtcNow, OrderFee.Zero, "Tradier Order Event") { Status = OrderStatus.Canceled };
+                    handledCrossZero = TryHandleRemainingCrossZeroOrder(qcOrder, fill);
                 }
-
-                if (OrderIsClosed(updatedOrder) && !cachedOrder.TryClaimClose())
+                else if (isCrossZeroClosingLeg && fill.FillQuantity == 0)
                 {
-                    return true;
+                    // The closing fill was already emitted while Tradier still reported the order as open;
+                    // suppress the duplicate PartiallyFilled event while still releasing the opening leg.
+                    _suppressedCrossZeroOrderEvent = fill;
+                    try
+                    {
+                        handledCrossZero = TryHandleRemainingCrossZeroOrder(qcOrder, fill);
+                    }
+                    finally
+                    {
+                        _suppressedCrossZeroOrderEvent = null;
+                    }
+                }
+                else
+                {
+                    // if we filled the order and have another contingent order waiting, submit it
+                    handledCrossZero = TryHandleRemainingCrossZeroOrder(qcOrder, fill);
                 }
 
-                // if we filled the order and have another contingent order waiting, submit it
-                if (!TryHandleRemainingCrossZeroOrder(qcOrder, fill))
+                if (!handledCrossZero)
                 {
                     OnOrderEvent(fill);
                 }
             }
 
             // remove from open orders since it's now closed
-            if (OrderIsClosed(updatedOrder) && !cachedOrder.HasPendingCrossZeroDecision)
+            if (OrderIsClosed(updatedOrder))
             {
                 _filledTradierOrderIDs.Add(updatedOrder.Id);
                 _cachedOpenOrdersByTradierOrderID.TryRemove(updatedOrder.Id, out _);
@@ -1761,35 +1748,24 @@ Interval	Data Available (Open)	Data Available (All)
             return true;
         }
 
-        private void ResolvePendingCrossZeroClosingLeg(long tradierOrderId, Order qcOrder, bool cancelOpeningLeg)
+        private void NormalizeExecutingOrderStatus(TradierOrder order)
         {
-            _cachedOpenOrdersByTradierOrderID.TryRemove(tradierOrderId, out _);
-
-            if (cancelOpeningLeg)
+            if ((order.Status is not (TradierOrderStatus.Open or TradierOrderStatus.Submitted)) || order.QuantityExecuted <= 0)
             {
-                var canceledEvent = new OrderEvent(qcOrder, DateTime.UtcNow, OrderFee.Zero, "Tradier Order Event")
-                {
-                    Status = OrderStatus.Canceled
-                };
-                if (!TryHandleRemainingCrossZeroOrder(qcOrder, canceledEvent))
-                {
-                    OnOrderEvent(canceledEvent);
-                }
                 return;
             }
 
-            // The closing fill was already emitted when observed; suppress the duplicate PartiallyFilled event
-            // that Brokerage.TryHandleRemainingCrossZeroOrder emits while still releasing the opening leg.
-            var releaseEvent = new OrderEvent(qcOrder, DateTime.UtcNow, OrderFee.Zero) { Status = OrderStatus.Filled };
-            _suppressedCrossZeroOrderEvent = releaseEvent;
-            try
+            if (order.RemainingQuantity > 0)
             {
-                TryHandleRemainingCrossZeroOrder(qcOrder, releaseEvent);
+                order.Status = TradierOrderStatus.PartiallyFilled;
+                return;
             }
-            finally
-            {
-                _suppressedCrossZeroOrderEvent = null;
-            }
+
+            // Keep a cross-zero closing leg open until Tradier confirms Filled so a cancel accepted before then still suppresses the opening leg
+            var qcOrder = _orderProvider?.GetOrdersByBrokerageId(order.Id)?.SingleOrDefault();
+            var isCrossZeroClosingLeg = qcOrder != null
+                && (!TryGetUpdateCrossZeroOrderQuantity(qcOrder, out var placedQuantity) || placedQuantity != qcOrder.Quantity);
+            order.Status = isCrossZeroClosingLeg ? TradierOrderStatus.PartiallyFilled : TradierOrderStatus.Filled;
         }
 
         private void UpdateCachedOpenOrder(long key, TradierOrder updatedOrder)
@@ -2365,131 +2341,15 @@ Interval	Data Available (Open)	Data Available (All)
             }
         }
 
-        private enum CrossZeroClosingDecision
-        {
-            Defer,
-            ReleaseOpeningLeg,
-            CancelOpeningLeg
-        }
-
         private class TradierCachedOpenOrder
         {
-            private readonly object _cancelSync = new();
-            private int _cancelsInFlight;
-            private Order _pendingCrossZeroOrder;
-            private bool _closingDecisionMade;
-
             public bool EmittedOrderFee;
-            public volatile bool CancelPending;
+            public bool CancelPending;
             public TradierOrder Order;
 
             public TradierCachedOpenOrder(TradierOrder order)
             {
                 Order = order;
-            }
-
-            public bool HasPendingCrossZeroDecision
-            {
-                get
-                {
-                    lock (_cancelSync)
-                    {
-                        return _pendingCrossZeroOrder != null;
-                    }
-                }
-            }
-
-            public bool TryBeginCancel()
-            {
-                lock (_cancelSync)
-                {
-                    if (_closingDecisionMade)
-                    {
-                        return false;
-                    }
-
-                    _cancelsInFlight++;
-                    return true;
-                }
-            }
-
-            public void CompleteCancel(bool registeredInFlight, bool cancelAccepted, out Order pendingCrossZeroOrder, out bool cancelOpeningLeg)
-            {
-                pendingCrossZeroOrder = null;
-                cancelOpeningLeg = false;
-
-                lock (_cancelSync)
-                {
-                    if (cancelAccepted)
-                    {
-                        CancelPending = true;
-                    }
-
-                    if (registeredInFlight)
-                    {
-                        _cancelsInFlight--;
-                    }
-
-                    if (_pendingCrossZeroOrder == null || _closingDecisionMade)
-                    {
-                        return;
-                    }
-
-                    if (CancelPending)
-                    {
-                        _closingDecisionMade = true;
-                        pendingCrossZeroOrder = _pendingCrossZeroOrder;
-                        _pendingCrossZeroOrder = null;
-                        cancelOpeningLeg = true;
-                    }
-                    else if (registeredInFlight && _cancelsInFlight == 0)
-                    {
-                        _closingDecisionMade = true;
-                        pendingCrossZeroOrder = _pendingCrossZeroOrder;
-                        _pendingCrossZeroOrder = null;
-                    }
-                }
-            }
-
-            public CrossZeroClosingDecision DecideClosingLeg(Order qcOrder)
-            {
-                lock (_cancelSync)
-                {
-                    if (_closingDecisionMade)
-                    {
-                        return CrossZeroClosingDecision.Defer;
-                    }
-
-                    if (CancelPending)
-                    {
-                        _closingDecisionMade = true;
-                        return CrossZeroClosingDecision.CancelOpeningLeg;
-                    }
-
-                    if (_cancelsInFlight > 0)
-                    {
-                        _pendingCrossZeroOrder = qcOrder;
-                        return CrossZeroClosingDecision.Defer;
-                    }
-
-                    _closingDecisionMade = true;
-                    return CrossZeroClosingDecision.ReleaseOpeningLeg;
-                }
-            }
-
-            public bool TryClaimClose()
-            {
-                lock (_cancelSync)
-                {
-                    if (_closingDecisionMade)
-                    {
-                        return false;
-                    }
-
-                    _closingDecisionMade = true;
-                    _pendingCrossZeroOrder = null;
-                    return true;
-                }
             }
 
             /// <summary>

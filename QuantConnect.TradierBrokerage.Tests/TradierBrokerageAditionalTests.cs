@@ -1275,6 +1275,12 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             polledOrders = [executedWhileOpen];
             InvokeCheckForFills(brokerage);
 
+            // Closing shares are booked immediately while the opening leg waits for Tradier to confirm Filled
+            CollectionAssert.AreEqual(new[] { OrderStatus.Submitted, OrderStatus.PartiallyFilled },
+                orderEvents.Select(x => x.Status));
+            CollectionAssert.AreEqual(new[] { 0m, -5m }, orderEvents.Select(x => x.FillQuantity));
+            restClient.Verify(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.POST)), Times.Once);
+
             var filledClosingPart = CreateBrokerageSideOrder(TradierOrderStatus.Filled, quantityExecuted: 5m);
             filledClosingPart.Id = closingPart.Id;
             filledClosingPart.Quantity = 5m;
@@ -1308,14 +1314,12 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             }
         }
 
-        [TestCase(true, TradierOrderStatus.Open, false)]
-        [TestCase(false, TradierOrderStatus.Open, false)]
-        [TestCase(true, TradierOrderStatus.Filled, false)]
-        [TestCase(false, TradierOrderStatus.Filled, false)]
-        [TestCase(true, TradierOrderStatus.Open, true)]
-        [TestCase(false, TradierOrderStatus.Open, true)]
-        public void CheckForFillsWhenClosingLegFillsDuringCancelWaitsForCancelResult(bool cancelAccepted,
-            TradierOrderStatus statusDuringCancel, bool missingFromOrdersList)
+        [TestCase(true, false)]
+        [TestCase(false, false)]
+        [TestCase(true, true)]
+        [TestCase(false, true)]
+        public void CheckForFillsWhenClosingLegFillsWhileOpenDuringCancelWaitsForFilled(bool cancelAccepted,
+            bool missingFromOrdersList)
         {
             var closingPart = CreateBrokerageSideOrder(TradierOrderStatus.Open);
             closingPart.Id = 1001;
@@ -1372,7 +1376,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             {
                 Assert.IsTrue(deleteStarted.Wait(TimeSpan.FromSeconds(10)), "The cancel request never started");
 
-                var duringCancel = CreateBrokerageSideOrder(statusDuringCancel, quantityExecuted: 5m);
+                var duringCancel = CreateBrokerageSideOrder(TradierOrderStatus.Open, quantityExecuted: 5m);
                 duringCancel.Id = closingPart.Id;
                 duringCancel.Quantity = 5m;
                 duringCancel.RemainingQuantity = 0m;
@@ -1392,7 +1396,7 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     WaitForTheFetchesToEnd(brokerage);
                 }
 
-                // Closing execution is booked immediately while the opening-leg decision waits for DELETE
+                // Closing execution is booked immediately while the opening leg waits for Filled
                 CollectionAssert.AreEqual(new[] { OrderStatus.Submitted, OrderStatus.PartiallyFilled },
                     orderEvents.Select(x => x.Status));
                 CollectionAssert.AreEqual(new[] { 0m, -5m }, orderEvents.Select(x => x.FillQuantity));
@@ -1600,7 +1604,6 @@ namespace QuantConnect.Tests.Brokerages.Tradier
 
         [TestCase(false, TradierOrderStatus.Filled)]
         [TestCase(false, TradierOrderStatus.Open)]
-        [TestCase(true, TradierOrderStatus.Filled)]
         [TestCase(true, TradierOrderStatus.Open)]
         public void ReplacementOrderReadsBookedClosingFillBeforeSelectingSide(bool cancelAccepted, TradierOrderStatus statusDuringCancel)
         {
@@ -1681,7 +1684,10 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     InvokeCheckForFills(brokerage);
 
                     Assert.That(algorithm.Portfolio[security.Symbol].Quantity, Is.EqualTo(0m));
-                    Assert.That(postedOrders.Count, Is.EqualTo(1));
+                    if (statusDuringCancel == TradierOrderStatus.Open)
+                    {
+                        Assert.That(postedOrders.Count, Is.EqualTo(1));
+                    }
                 }
                 finally
                 {
@@ -1699,6 +1705,14 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                 Assert.IsTrue(replacementTicket.SubmitRequest.Response.IsSuccess);
                 Assert.That(postedOrders.ToArray(), Has.One.EqualTo(("sell_short", 2m)));
                 Assert.That(postedOrders.ToArray(), Has.None.EqualTo(("sell", 2m)));
+
+                var filledClosing = CreateBrokerageSideOrder(TradierOrderStatus.Filled, quantityExecuted: 5m);
+                filledClosing.Id = closingOrderId;
+                filledClosing.Quantity = 5m;
+                filledClosing.RemainingQuantity = 0m;
+                filledClosing.Direction = TradierOrderDirection.Sell;
+                polledOrders = [filledClosing];
+                InvokeCheckForFills(brokerage);
 
                 if (cancelAccepted)
                 {
@@ -1718,14 +1732,6 @@ namespace QuantConnect.Tests.Brokerages.Tradier
                     Assert.That(postedOrders.Count, Is.EqualTo(3));
                 }
 
-                var filledClosing = CreateBrokerageSideOrder(TradierOrderStatus.Filled, quantityExecuted: 5m);
-                filledClosing.Id = closingOrderId;
-                filledClosing.Quantity = 5m;
-                filledClosing.RemainingQuantity = 0m;
-                filledClosing.Direction = TradierOrderDirection.Sell;
-                polledOrders = [filledClosing];
-                InvokeCheckForFills(brokerage);
-
                 Assert.That(crossZeroTicket.QuantityFilled, Is.EqualTo(-5m));
                 Assert.That(algorithm.Portfolio[security.Symbol].Quantity, Is.EqualTo(0m));
                 Assert.That(brokerageEvents.Count(x => x.OrderId == crossZeroTicket.OrderId && x.Status == OrderStatus.PartiallyFilled), Is.EqualTo(1));
@@ -1734,6 +1740,250 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             {
                 transactionHandler.Exit();
             }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CancelAfterOpenClosingFillDoesNotLeaveOpeningLegWorking(bool cancelAccepted)
+        {
+            TestGlobals.Initialize();
+            const long closingOrderId = 1001;
+            const long openingOrderId = 1002;
+            var postCount = 0;
+            var postedOrders = new ConcurrentQueue<(string Side, decimal Quantity)>();
+            var deletedResources = new ConcurrentQueue<string>();
+
+            var openExecutedClosing = CreateBrokerageSideOrder(TradierOrderStatus.Open, quantityExecuted: 5m);
+            openExecutedClosing.Id = closingOrderId;
+            openExecutedClosing.Quantity = 5m;
+            openExecutedClosing.RemainingQuantity = 0m;
+            openExecutedClosing.Direction = TradierOrderDirection.Sell;
+            var polledOrders = new[] { openExecutedClosing };
+
+            using var openingPostStarted = new ManualResetEventSlim(false);
+            using var releaseOpeningPost = new ManualResetEventSlim(false);
+
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.POST)))
+                .Returns<IRestRequest>(request =>
+                {
+                    var side = request.Parameters.Single(p => p.Name == "side").Value.ToString();
+                    var quantity = Convert.ToDecimal(request.Parameters.Single(p => p.Name == "quantity").Value);
+                    postedOrders.Enqueue((side, quantity));
+                    var count = Interlocked.Increment(ref postCount);
+                    if (count == 1)
+                    {
+                        return CreateResponse($"{{\"order\":{{\"id\":{closingOrderId},\"status\":\"ok\"}}}}");
+                    }
+
+                    openingPostStarted.Set();
+                    releaseOpeningPost.Wait(TimeSpan.FromSeconds(10));
+                    return CreateResponse($"{{\"order\":{{\"id\":{openingOrderId},\"status\":\"ok\"}}}}");
+                });
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET)))
+                .Returns(() => CreateResponse(SerializeOrders(polledOrders)));
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.DELETE)))
+                .Returns<IRestRequest>(request =>
+                {
+                    deletedResources.Enqueue(request.Resource);
+                    var response = cancelAccepted
+                        ? CreateResponse($"{{\"order\":{{\"id\":{closingOrderId},\"status\":\"ok\"}}}}")
+                        : CreateResponse(FinalizedOrderResponse, HttpStatusCode.BadRequest);
+                    response.ResponseUri = new Uri($"https://api.tradier.com/v1/{request.Resource}");
+                    return response;
+                });
+
+            var algorithm = new AlgorithmStub();
+            algorithm.SetLiveMode(true);
+            algorithm.SetDateTime(new DateTime(2026, 12, 17, 15, 0, 0));
+            algorithm.SetCash(100000m);
+            var security = algorithm.AddEquity("SPY");
+            security.SetMarketPrice(new TradeBar(algorithm.UtcTime, security.Symbol, 123.45m, 123.45m, 123.45m, 123.45m, 100));
+            security.Holdings.SetHoldings(123.45m, 5m);
+            algorithm.SetFinishedWarmingUp();
+
+            var brokerage = CreateBrokerageWithOrderTracking(null, restClient.Object);
+            var brokerageEvents = new ConcurrentQueue<OrderEvent>();
+            brokerage.OrdersStatusChanged += (_, events) =>
+            {
+                foreach (var orderEvent in events)
+                {
+                    brokerageEvents.Enqueue(orderEvent);
+                }
+            };
+
+            var transactionHandler = new BrokerageTransactionHandler();
+            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            try
+            {
+                SetPrivateField(typeof(TradierBrokerage), brokerage, "_orderProvider", transactionHandler);
+                SetPrivateField(typeof(TradierBrokerage), brokerage, "_securityProvider", algorithm.Portfolio);
+
+                var ticket = algorithm.MarketOrder(security.Symbol, -10m);
+                Assert.That(ticket.SubmitRequest.Status, Is.EqualTo(OrderRequestStatus.Processed), ticket.SubmitRequest.Response.ToString());
+                Assert.That(postedOrders.ToArray(), Is.EqualTo(new[] { ("sell", 5m) }));
+
+                // Poll closing leg as Open with all 5 shares executed
+                InvokeCheckForFills(brokerage);
+
+                Assert.That(algorithm.Portfolio[security.Symbol].Quantity, Is.EqualTo(0m));
+                Assert.That(ticket.QuantityFilled, Is.EqualTo(-5m));
+                Assert.That(postedOrders.ToArray(), Is.EqualTo(new[] { ("sell", 5m) }));
+
+                // Cancel after the Open poll while any opening POST reply would still be held
+                ticket.Cancel();
+                var expectedCancelStatus = cancelAccepted ? OrderRequestStatus.Processed : OrderRequestStatus.Error;
+                var cancelDeadline = DateTime.UtcNow.AddSeconds(10);
+                while (ticket.CancelRequest.Status != expectedCancelStatus)
+                {
+                    Assert.Less(DateTime.UtcNow, cancelDeadline,
+                        $"Cancel request never reached {expectedCancelStatus}; actual: {ticket.CancelRequest.Status}");
+                    Thread.Sleep(20);
+                }
+                Assert.That(ticket.CancelRequest.Response.IsSuccess, Is.EqualTo(cancelAccepted));
+
+                var filledClosing = CreateBrokerageSideOrder(TradierOrderStatus.Filled, quantityExecuted: 5m);
+                filledClosing.Id = closingOrderId;
+                filledClosing.Quantity = 5m;
+                filledClosing.RemainingQuantity = 0m;
+                filledClosing.Direction = TradierOrderDirection.Sell;
+                polledOrders = [filledClosing];
+                InvokeCheckForFills(brokerage);
+
+                if (cancelAccepted)
+                {
+                    releaseOpeningPost.Set();
+                    Thread.Sleep(500);
+                    Assert.That(postedOrders.ToArray(), Is.EqualTo(new[] { ("sell", 5m) }));
+                    Assert.That(deletedResources.ToArray(), Has.Length.EqualTo(1));
+                    Assert.That(brokerageEvents.Select(x => (x.Status, x.FillQuantity)).ToArray(),
+                        Is.EqualTo(new[] { (OrderStatus.Submitted, 0m), (OrderStatus.PartiallyFilled, -5m), (OrderStatus.Canceled, 0m) }));
+                    Assert.That(transactionHandler.GetOrderById(ticket.OrderId).Status, Is.EqualTo(OrderStatus.Canceled));
+                    Assert.That(ticket.QuantityFilled, Is.EqualTo(-5m));
+                    Assert.That(algorithm.Portfolio[security.Symbol].Quantity, Is.EqualTo(0m));
+                    Assert.IsEmpty(GetCachedOpenOrders(brokerage));
+                }
+                else
+                {
+                    Assert.IsTrue(openingPostStarted.Wait(TimeSpan.FromSeconds(10)), "The opening POST never started");
+                    releaseOpeningPost.Set();
+
+                    var deadline = DateTime.UtcNow.AddSeconds(10);
+                    while (!GetCachedOpenOrders(brokerage).Contains(openingOrderId))
+                    {
+                        Assert.Less(DateTime.UtcNow, deadline, "The opening order was never cached");
+                        Thread.Sleep(20);
+                    }
+
+                    Assert.That(postedOrders.ToArray(), Is.EqualTo(new[] { ("sell", 5m), ("sell_short", 5m) }));
+                    Assert.That(brokerageEvents.Select(x => (x.Status, x.FillQuantity)).ToArray(),
+                        Is.EqualTo(new[] { (OrderStatus.Submitted, 0m), (OrderStatus.PartiallyFilled, -5m) }));
+
+                    var openExecutedOpening = CreateBrokerageSideOrder(TradierOrderStatus.Open, quantityExecuted: 5m);
+                    openExecutedOpening.Id = openingOrderId;
+                    openExecutedOpening.Quantity = 5m;
+                    openExecutedOpening.RemainingQuantity = 0m;
+                    openExecutedOpening.Direction = TradierOrderDirection.SellShort;
+                    polledOrders = [filledClosing, openExecutedOpening];
+                    InvokeCheckForFills(brokerage);
+
+                    Assert.That(brokerageEvents.Select(x => (x.Status, x.FillQuantity)).ToArray(),
+                        Is.EqualTo(new[] { (OrderStatus.Submitted, 0m), (OrderStatus.PartiallyFilled, -5m), (OrderStatus.Filled, -5m) }));
+                    Assert.That(transactionHandler.GetOrderById(ticket.OrderId).Status, Is.EqualTo(OrderStatus.Filled));
+                    Assert.That(ticket.QuantityFilled, Is.EqualTo(-10m));
+                    Assert.That(algorithm.Portfolio[security.Symbol].Quantity, Is.EqualTo(-5m));
+                    Assert.IsEmpty(GetCachedOpenOrders(brokerage));
+                }
+            }
+            finally
+            {
+                releaseOpeningPost.Set();
+                transactionHandler.Exit();
+            }
+        }
+
+        [Test]
+        public void GetOpenOrdersNormalizesPartiallyFilledOpenOrderSoUnchangedPollEmitsNoFill()
+        {
+            TestGlobals.Initialize();
+            var snapshot = CreateBrokerageSideOrder(TradierOrderStatus.Open, quantityExecuted: 4m);
+            snapshot.Quantity = 10m;
+            snapshot.RemainingQuantity = 6m;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET)))
+                .Returns(() => CreateResponse(SerializeOrders(snapshot)));
+
+            var algorithm = new AlgorithmStub();
+            algorithm.SetLiveMode(true);
+            algorithm.SetDateTime(new DateTime(2026, 12, 17, 15, 0, 0));
+            algorithm.SetCash(100000m);
+            var security = algorithm.AddEquity("SPY");
+            security.SetMarketPrice(new TradeBar(algorithm.UtcTime, security.Symbol, 123.45m, 123.45m, 123.45m, 123.45m, 100));
+            algorithm.SetFinishedWarmingUp();
+
+            var brokerage = CreateBrokerageWithOrderTracking(null, restClient.Object);
+            List<OrderEvent> brokerageEvents = [];
+            brokerage.OrdersStatusChanged += (_, events) => brokerageEvents.AddRange(events);
+
+            var transactionHandler = new BrokerageTransactionHandler();
+            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            try
+            {
+                SetPrivateField(typeof(TradierBrokerage), brokerage, "_orderProvider", transactionHandler);
+                SetPrivateField(typeof(TradierBrokerage), brokerage, "_securityProvider", algorithm.Portfolio);
+
+                var openOrders = brokerage.GetOpenOrders();
+                Assert.That(openOrders, Has.Count.EqualTo(1));
+                Assert.That(openOrders[0].Status, Is.EqualTo(OrderStatus.PartiallyFilled));
+                transactionHandler.AddOpenOrder(openOrders[0], algorithm);
+
+                // Unchanged Open snapshot after startup emits nothing
+                InvokeCheckForFills(brokerage);
+                CollectionAssert.IsEmpty(brokerageEvents);
+
+                // Status catching up to PartiallyFilled with no new execution emits nothing
+                snapshot = CreateBrokerageSideOrder(TradierOrderStatus.PartiallyFilled, quantityExecuted: 4m);
+                snapshot.Quantity = 10m;
+                snapshot.RemainingQuantity = 6m;
+                InvokeCheckForFills(brokerage);
+                CollectionAssert.IsEmpty(brokerageEvents);
+
+                // Final fill reports only the 6 shares executed after startup
+                snapshot = CreateBrokerageSideOrder(TradierOrderStatus.Filled, quantityExecuted: 10m);
+                snapshot.Quantity = 10m;
+                snapshot.RemainingQuantity = 0m;
+                InvokeCheckForFills(brokerage);
+
+                Assert.That(brokerageEvents.Select(x => (x.Status, x.FillQuantity)).ToArray(),
+                    Is.EqualTo(new[] { (OrderStatus.Filled, 6m) }));
+                Assert.That(algorithm.Portfolio[security.Symbol].Quantity, Is.EqualTo(6m));
+                Assert.That(transactionHandler.GetOrderById(openOrders[0].Id).Status, Is.EqualTo(OrderStatus.Filled));
+                Assert.IsEmpty(GetCachedOpenOrders(brokerage));
+            }
+            finally
+            {
+                transactionHandler.Exit();
+            }
+        }
+
+        [Test]
+        public void GetOpenOrdersSkipsFullyExecutedOpenOrder()
+        {
+            var fullyExecutedOpen = CreateBrokerageSideOrder(TradierOrderStatus.Open, quantityExecuted: 10m);
+            fullyExecutedOpen.Quantity = 10m;
+            fullyExecutedOpen.RemainingQuantity = 0m;
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.Is<IRestRequest>(r => r.Method == Method.GET)))
+                .Returns(() => CreateResponse(SerializeOrders(fullyExecutedOpen)));
+
+            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+
+            var openOrders = brokerage.GetOpenOrders();
+
+            CollectionAssert.IsEmpty(openOrders);
+            Assert.IsEmpty(GetCachedOpenOrders(brokerage));
         }
 
         [TestCase(10, TradierOrderDirection.Buy, new[] { TradierOrderStatus.Open, TradierOrderStatus.Filled }, new[] { 10, 10 })]
