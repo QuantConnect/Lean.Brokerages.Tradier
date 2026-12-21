@@ -201,6 +201,10 @@ namespace QuantConnect.Brokerages.Tradier
                 //Send the request:
                 var raw = RestClient.Execute(request);
                 rawContent = raw.Content;
+                if (Log.DebuggingEnabled)
+                {
+                    Log.Debug($"{method}(): {request.Method} {(int)raw.StatusCode} {raw.Content}");
+                }
 
                 if (!raw.IsSuccessful)
                 {
@@ -1604,6 +1608,11 @@ Interval	Data Available (Open)	Data Available (All)
 
         private void ProcessPotentiallyUpdatedOrder(TradierCachedOpenOrder cachedOrder, TradierOrder updatedOrder)
         {
+            if ((updatedOrder.Status is TradierOrderStatus.Open or TradierOrderStatus.Submitted) && updatedOrder.QuantityExecuted > 0)
+            {
+                updatedOrder.Status = updatedOrder.RemainingQuantity == 0 ? TradierOrderStatus.Filled : TradierOrderStatus.PartiallyFilled;
+            }
+
             // Lean only applies fills carried by a fill status, so a closed order that executed part of its quantity
             // has to report that fill before its final status
             if (OrderIsClosed(updatedOrder) && updatedOrder.Status != TradierOrderStatus.Filled
