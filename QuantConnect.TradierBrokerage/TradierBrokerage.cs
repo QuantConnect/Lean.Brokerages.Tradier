@@ -675,19 +675,16 @@ Interval	Data Available (Open)	Data Available (All)
                 }
             }
 
-            var requestEnd = endUtc;
             var requestStart = startUtc;
-
-            // we ask tick data in chunks, if not tradier API blows up
-            if (interval == TradierTimeSeriesIntervals.Tick && requestEnd > (requestStart + Time.OneHour))
-            {
-                requestEnd = requestStart + Time.OneHour;
-            }
-
             var ticker = _symbolMapper.GetBrokerageSymbol(historyRequest.Symbol);
             var exchangeTz = historyRequest.ExchangeHours.TimeZone;
             do
             {
+                // we ask tick data in chunks, if not tradier API blows up
+                var requestEnd = interval == TradierTimeSeriesIntervals.Tick && endUtc > requestStart + Time.OneHour
+                    ? requestStart + Time.OneHour
+                    : endUtc;
+
                 var requestStartLocal = requestStart.ConvertFromUtc(exchangeTz);
                 var requestEndLocal = requestEnd.ConvertFromUtc(exchangeTz);
                 if (historyRequest.ExchangeHours.IsOpen(requestStartLocal, requestEndLocal, historyRequest.IncludeExtendedMarketHours))
@@ -707,10 +704,9 @@ Interval	Data Available (Open)	Data Available (All)
                     }
                 }
 
-                requestStart += Time.OneHour;
-                requestEnd += Time.OneHour;
+                requestStart = requestEnd;
             }
-            while (requestEnd < endUtc);
+            while (requestStart < endUtc);
         }
 
         /// <summary>

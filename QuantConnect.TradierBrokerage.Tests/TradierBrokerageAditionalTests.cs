@@ -1849,6 +1849,77 @@ namespace QuantConnect.Tests.Brokerages.Tradier
             Assert.That(contracts, Is.EqualTo(new[] { expected }));
         }
 
+        [TestCase("AAPL", SecurityType.Equity, Resolution.Tick, 10, 0, 12, 0, new[] { "10:00|11:00", "11:00|12:00" })]
+        [TestCase("SPX", SecurityType.Index, Resolution.Second, 10, 0, 11, 30, new[] { "10:00|11:00", "11:00|11:30" })]
+        [TestCase("AAPL", SecurityType.Equity, Resolution.Tick, 10, 0, 11, 0, new[] { "10:00|11:00" })]
+        [TestCase("AAPL", SecurityType.Equity, Resolution.Tick, 10, 0, 10, 30, new[] { "10:00|10:30" })]
+        [TestCase("AAPL", SecurityType.Equity, Resolution.Minute, 10, 0, 12, 0, new[] { "10:00|12:00" })]
+        public void GetHistoryTimeSeriesCoversFullRequestedInterval(
+            string ticker,
+            SecurityType securityType,
+            Resolution resolution,
+            int startHour,
+            int startMinute,
+            int endHour,
+            int endMinute,
+            string[] expectedWindows)
+        {
+            var symbol = Symbol.Create(ticker, securityType, Market.USA);
+            var mhdb = MarketHoursDatabase.FromDataFolder().GetEntry(symbol.ID.Market, symbol, symbol.SecurityType);
+            var openDay = mhdb.ExchangeHours.GetPreviousMarketOpen(
+                DateTime.UtcNow.ConvertFromUtc(mhdb.ExchangeHours.TimeZone),
+                extendedMarketHours: false).Date;
+
+            var startNy = openDay.AddHours(startHour).AddMinutes(startMinute);
+            var endNy = openDay.AddHours(endHour).AddMinutes(endMinute);
+            var startUtc = startNy.ConvertToUtc(TimeZones.NewYork);
+            var endUtc = endNy.ConvertToUtc(TimeZones.NewYork);
+
+            var recordedWindows = new List<string>();
+            var restClient = new Mock<IRestClient>();
+            restClient.Setup(x => x.Execute(It.IsAny<IRestRequest>()))
+                .Callback<IRestRequest>(req =>
+                {
+                    if (req.Resource == "markets/timesales")
+                    {
+                        var startParam = req.Parameters.First(p => p.Name == "start").Value.ToString();
+                        var endParam = req.Parameters.First(p => p.Name == "end").Value.ToString();
+                        recordedWindows.Add($"{startParam}|{endParam}");
+                    }
+                })
+                .Returns(CreateResponse("{\"series\":{\"data\":[]}}"));
+
+            var brokerage = CreateBrokerageWithOrderTracking(new OrderProvider(), restClient.Object);
+            var historyRequest = new Data.HistoryRequest(
+                startUtc,
+                endUtc,
+                LeanData.GetDataType(resolution, TickType.Trade),
+                symbol,
+                resolution,
+                mhdb.ExchangeHours,
+                mhdb.DataTimeZone,
+                null,
+                includeExtendedMarketHours: false,
+                false,
+                DataNormalizationMode.Adjusted,
+                TickType.Trade);
+
+            // Act
+            _ = brokerage.GetHistory(historyRequest).ToList();
+
+            // Assert
+            var datePrefix = openDay.ToStringInvariant("yyyy-MM-dd");
+            var expected = expectedWindows
+                .Select(w =>
+                {
+                    var parts = w.Split('|');
+                    return $"{datePrefix} {parts[0]}|{datePrefix} {parts[1]}";
+                })
+                .ToArray();
+
+            Assert.That(recordedWindows, Is.EqualTo(expected));
+        }
+
         // the orders container is only meant to be deserialized, its converter doesn't write, so wrap the orders by hand
         private static string SerializeOrders(params TradierOrder[] orders)
         {
